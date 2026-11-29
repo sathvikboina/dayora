@@ -14,10 +14,16 @@ android {
         applicationId = "com.sonder.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 5
+        versionName = "2.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // ONNX Runtime's x86/x86_64 kernels add ~90 MB and are irrelevant to
+        // the phones Sonder targets. Keep the two ARM ABIs that real devices use.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     signingConfigs {
@@ -64,6 +70,15 @@ android {
     buildFeatures {
         compose = true
     }
+
+    androidResources {
+        // ONNX models are memory-mapped by ORT, so keep them uncompressed.
+        noCompress += "onnx"
+    }
+
+    sourceSets {
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
 }
 
 ksp {
@@ -93,7 +108,17 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.biometric)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.work.runtime.ktx)
+
+    implementation(libs.sqlcipher.android)
+    implementation(libs.onnxruntime.android)
+    implementation(libs.glance.appwidget)
+    implementation(libs.glance.material3)
+    implementation(libs.navigation.compose)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.room.testing)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
     debugImplementation(libs.androidx.ui.tooling)
 }

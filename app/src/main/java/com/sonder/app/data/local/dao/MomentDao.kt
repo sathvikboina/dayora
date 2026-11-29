@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.sonder.app.data.local.entity.ChapterEntity
+import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.MomentEmbeddingEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
@@ -65,6 +66,25 @@ interface MomentDao {
 
     @Query("DELETE FROM moment")
     suspend fun deleteAllMoments()
+
+    // ------------------------------------------------------------------
+    // Day moods
+    // ------------------------------------------------------------------
+
+    @Query("SELECT * FROM day_mood ORDER BY local_date DESC")
+    fun observeDayMoods(): Flow<List<DayMoodEntity>>
+
+    @Query("SELECT * FROM day_mood ORDER BY local_date DESC")
+    suspend fun getAllDayMoods(): List<DayMoodEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDayMood(dayMood: DayMoodEntity)
+
+    @Query("DELETE FROM day_mood WHERE local_date = :isoDate")
+    suspend fun deleteDayMood(isoDate: String)
+
+    @Query("DELETE FROM day_mood")
+    suspend fun deleteAllDayMoods()
 
     // ------------------------------------------------------------------
     // Tags

@@ -3,26 +3,36 @@
 **A calm, zero-guilt, 100% offline Android diary.**
 
 Sonder is built around real human days: a date can hold several Moments, the
-capture sheet itself becomes the weather, and heavy days rest in a private Rain
-Room. Everything — search, tags, embeddings, backups — happens on the phone.
+capture sheet takes on the colour of the mood you pick, and heavy days rest in a
+private Rain Room. Everything — search, tags, embeddings, backups — happens on
+the phone.
 
 - **No accounts, no cloud, no analytics, no streaks.**
 - ISO dates in SQLite (`YYYY-MM-DD`), DD-MM-YYYY everywhere you see them.
-- Lean release APK (≈2.4 MB unsigned / minified).
+- Release APK ≈36 MB: bundled quantized MiniLM + ONNX Runtime + SQLCipher.
 
-## What is in v2.0.0
+## What is in v2.2.0
 
 - **Multiple Moments per day** with an in-place `MIGRATION_1_2` from the v1 vault.
-- **Full-canvas weather swipe** (Dusk Rain ↔ Quiet Mist ↔ Golden Sun) with haptic
-  detents, an offline tone nudge, and a first-run swipe hint.
+- **Discrete “4 + Blend” mood bar** — Bright, Warm, Ordinary, Heavy, or a compact
+  *Hard to name* pill. Tap one mood or a second to blend; the sheet's ambient
+  gradient follows the chosen wash. Icons are minimal line art over ~20%
+  translucent colour, never solid blocks.
+- **Mood calendar** — a day with one mood gets a quiet wash and its line icon;
+  two moods get a 45° diagonal split with the first-selected icon centred.
 - **Emergent day weather** derived from all Moments — a heavy morning never
   erases a golden evening. Colour is always paired with a geometric marker.
 - **Text + ≤90 s voice notes** (AAC mono 16 kHz, app-private `audio_vault/`,
   pause/resume recording, playback with scrubbing).
-- **Optional photos**: up to 3 per Moment, each with a short caption, via the
-  Android Photo Picker (no storage permission). Files are copied into
-  `photo_vault/` under opaque UUID names. Photos are included in encrypted
-  backups.
+- **Optional photos**: up to 3 per Moment, each with a short caption — add from
+  the Android Photo Picker or take one with the system camera (no storage or
+  camera permission). Files are copied into `photo_vault/` under opaque UUID
+  names and included in encrypted backups.
+- **Fast start and save**: the one-time database upgrade/encryption runs behind
+  a short splash off the UI thread, and the capture sheet closes as soon as the
+  words are stored; MiniLM indexing happens afterwards in the background. Search
+  waits for a pause in typing, derived vault state is built off the main thread,
+  and the ambient glow is composited on the GPU instead of redrawn every frame.
 - **Chapters**: title, accent, solid/dashed/dotted underline, planned end date,
   quiet 7-day check-in, optional cover photo, and a shareable recap card.
 - **Editable people & tags**: rename globally, merge duplicates, confirm or
@@ -34,11 +44,22 @@ Room. Everything — search, tags, embeddings, backups — happens on the phone.
 - **5-day Welcome Back** banner and **Re-read Roulette** (gated at 50 Moments).
 - **Guardrailed insights**: at least 8 matching Moments and ≥15 % lift over your
   own sunlit baseline. An “Early pattern” badge shows under 30 Moments.
-- **Home-screen widget** (classic RemoteViews — no Glance dependency) showing
-  today’s weather label and Moment count.
+- **Semantic search** runs the bundled quantized **all-MiniLM-L6-v2** through
+  ONNX Runtime on the phone (384-d, mean-pooled, L2-normalised), blended with a
+  small keyword score and tuned per embedder. A deterministic hashing embedder
+  remains as a fallback if a device cannot run the model. Settings shows which
+  engine is active and can rebuild the index.
+- **Database encryption at rest** via **SQLCipher**, with the passphrase wrapped
+  by an Android Keystore AES-GCM key. Existing plaintext `sonder.db` files are
+  copied into an encrypted database and verified row-for-row before swapping.
+- **Home-screen widget** (Glance) showing today’s weather label and Moment count.
+- **Navigation Compose** now drives the five destinations.
+- **Room `MigrationTestHelper`** test proves a v1 vault survives `MIGRATION_1_2`.
 - **Backups**: CSV export plus an AES-256-GCM `.sonder` archive (PBKDF2-HMAC-
   SHA256, 120k iterations) that round-trips text, audio, photos, chapters and
   envelopes. Embeddings are omitted and regenerated on restore.
+- **App lock** re-locks after 20 seconds in the background, and leaving the
+  Rain Room locks its separate PIN.
 - **Privacy**: `allowBackup=false`, cloud/device-transfer rules block the vault,
   permission-trimmed manifest (notifications, boot, mic, biometrics only).
 
@@ -47,7 +68,7 @@ Room. Everything — search, tags, embeddings, backups — happens on the phone.
 1. Push this repository to GitHub (private is fine).
 2. Open the repo → **Actions** → **Build Sonder APK** → **Run workflow**.
 3. Wait for the green check, then open the run and download:
-   - **`sonder-release`** — lean, minified, installable APK (debug-signed when no
+   - **`sonder-release`** — minified, installable APK ≈36 MB (debug-signed when no
      release keystore secrets are configured).
    - **`sonder-debug`** — larger debug APK with full logging.
 4. Unzip the artifact, copy the `.apk` to your phone, and install it (allow
@@ -56,8 +77,8 @@ Room. Everything — search, tags, embeddings, backups — happens on the phone.
 ### Publish a real GitHub Release
 
 ```bash
-git tag v2.0.0
-git push origin v2.0.0
+git tag v2.2.0
+git push origin v2.2.0
 ```
 
 The same workflow runs, builds the release APK, and attaches it to a GitHub
@@ -68,12 +89,13 @@ Full walkthrough: [`docs/GITHUB_APK.md`](docs/GITHUB_APK.md).
 
 ## Build locally
 
-Requirements: JDK 21, Android SDK platform 36, build-tools 36.
+Requirements: JDK 21, Android SDK platform 36, build-tools 36. The first build downloads SQLCipher, ONNX Runtime, Glance and Navigation; later builds work offline.
 
 ```bash
 ./gradlew testDebugUnitTest
 ./gradlew assembleDebug
-./gradlew assembleRelease      # lean installable APK
+./gradlew assembleRelease      # installable APK (~36 MB)
+./gradlew connectedDebugAndroidTest   # migration test (device/emulator)
 ```
 
 Outputs:
@@ -117,17 +139,15 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 ## Known gaps (deliberately deferred)
 
-- **SQLCipher at-rest database encryption** — not available in the offline
-  dependency cache; the vault stays app-private and excluded from cloud backup.
-- **Quantized MiniLM / ONNX embeddings** — the deterministic 384-dim hashing
-  embedder is used instead; it stores the same vector format, so a model can be
-  dropped in later without a schema or UI change.
-- **WorkManager embedding pipeline** — embeddings are computed synchronously on
-  the IO dispatcher immediately after save (fast for this embedder).
-- **Navigation Compose refactor** — navigation is still the typed `Screen` enum
-  in `SonderRoot.kt`.
-- **Real-device OEM / Doze / TalkBack QA** — release signing and sideload test
-  still need to happen on the physical phone.
+- **Real-device OEM / Doze / TalkBack QA** — still needs the physical phone.
+- **Play Store listing and release signing** — sideload APK uses the debug key;
+  add your own keystore secrets before publishing.
+- **`MigrationTestHelper` execution** — the test is written; run it with a
+  device attached via `./gradlew connectedDebugAndroidTest`.
+- **Model download size** — the bundled model makes the APK ≈36 MB. If size
+  matters more than offline completeness, switch to Play Asset Delivery.
+- **Keystore reset** makes the encrypted database unrecoverable by design; the
+  `.sonder` backup is the portable copy.
 
 ## Privacy
 

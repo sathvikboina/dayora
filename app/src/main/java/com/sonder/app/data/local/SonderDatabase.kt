@@ -8,11 +8,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.sonder.app.data.local.dao.MomentDao
 import com.sonder.app.data.local.entity.ChapterEntity
+import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.MomentEmbeddingEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
 import com.sonder.app.data.local.entity.OpenWhenEnvelopeEntity
+import com.sonder.app.security.VaultKeyManager
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 /**
  * v2 database. The file name stays `sonder.db` on purpose: existing v1 vaults
@@ -25,9 +28,10 @@ import com.sonder.app.data.local.entity.OpenWhenEnvelopeEntity
         MomentPhotoEntity::class,
         ChapterEntity::class,
         OpenWhenEnvelopeEntity::class,
-        MomentEmbeddingEntity::class
+        MomentEmbeddingEntity::class,
+        DayMoodEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class SonderDatabase : RoomDatabase() {
@@ -207,16 +211,53 @@ abstract class SonderDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2.2 adds a single mood record per calendar day. It is intentionally
+         * independent of `moment` so multiple Moments on one day still share
+         * the day's mood, and backups can carry the portable
+         * `{ date, moods[] }` shape.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `day_mood` (
+                        `local_date` TEXT NOT NULL,
+                        `moods` TEXT NOT NULL,
+                        PRIMARY KEY(`local_date`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SonderDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    SonderDatabase::class.java,
-                    "sonder.db"
-                )
-                    .addMigrations(MIGRATION_1_2)
-                    .build()
-                    .also { INSTANCE = it }
+                INSTANCE ?: run {
+                    val app = context.applicationContext
+                    val passphrase = VaultKeyManager.getOrCreatePassphrase(app)
+                    val encrypted = runCatching {
+                        DatabaseMigrator.migrateIfNeeded(app, passphrase)
+                        true
+                    }.getOrElse { error ->
+                        // Never silently start a second, empty vault when a real
+                        // (already encrypted) vault exists but cannot be opened.
+                        if (DatabaseMigrator.canOpenAsPlaintext(app)) {
+                            false
+                        } else {
+                            throw IllegalStateException("Sonder could not open its vault", error)
+                        }
+                    }
+                    val builder = Room.databaseBuilder(
+                        app,
+                        SonderDatabase::class.java,
+                        "sonder.db"
+                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    if (encrypted) {
+                        builder.openHelperFactory(SupportOpenHelperFactory(passphrase))
+                    }
+                    builder.build().also { INSTANCE = it }
+                }
             }
         }
     }

@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import com.sonder.app.ui.theme.TimeOfDayMood
 
 @Composable
@@ -27,8 +28,8 @@ fun LivingAuraBackground(
 ) {
     val transition = rememberInfiniteTransition(label = "sonder_aura")
     val pulse by transition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.15f,
+        initialValue = 0.88f,
+        targetValue = 1.12f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 6000, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -43,16 +44,27 @@ fun LivingAuraBackground(
                 Brush.verticalGradient(listOf(mood.topColor, mood.bottomColor))
             )
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val radius = size.minDimension * 0.65f * pulse
+        // Scale the aura through a graphics layer instead of redrawing the
+        // gradient every frame: the layer is composited on the GPU, so slow
+        // devices keep their scroll and tap latency while the glow breathes.
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = pulse
+                    scaleY = pulse
+                }
+        ) {
+            val center = Offset(size.width * 0.5f, size.height * 0.42f)
+            val radius = size.minDimension * 0.8f
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(mood.auraGlow, Color.Transparent),
-                    center = Offset(size.width * 0.5f, size.height * 0.42f),
+                    center = center,
                     radius = radius
                 ),
                 radius = radius,
-                center = Offset(size.width * 0.5f, size.height * 0.42f)
+                center = center
             )
         }
         content()

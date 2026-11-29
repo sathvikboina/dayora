@@ -53,8 +53,8 @@
         </receiver>
 
         <receiver
-            android:name=".widget.SonderWidgetProvider"
-            android:exported="false">
+            android:name=".widget.SonderGlanceReceiver"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

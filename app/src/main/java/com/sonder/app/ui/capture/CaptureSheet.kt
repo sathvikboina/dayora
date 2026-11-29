@@ -1,13 +1,19 @@
 package com.sonder.app.ui.capture
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +21,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -30,6 +37,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.VolumeOff
@@ -55,39 +63,46 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.sonder.app.data.local.entity.DayState
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
 import com.sonder.app.ml.EntityExtractor
 import com.sonder.app.ml.LightweightLexiconToneRouter
+import com.sonder.app.mood.Mood
 import com.sonder.app.util.AudioNoteManager
 import com.sonder.app.util.DateDisplayFormatter
 import com.sonder.app.util.PhotoVaultManager
+import com.sonder.app.ui.components.MoodBar
 import com.sonder.app.ui.components.PhotoThumbnail
+import com.sonder.app.ui.components.wash
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.UUID
 
 data class PhotoSlot(
     val fileName: String? = null,
@@ -104,6 +119,7 @@ data class PhotoDraft(
 data class CaptureDraft(
     val date: LocalDate,
     val bodyText: String,
+    val moods: List<Mood> = emptyList(),
     val weatherScore: Float?,
     val countAsGood: Boolean,
     val sparks: Set<String>,
@@ -116,18 +132,10 @@ data class CaptureDraft(
     val sealHint: String? = null
 )
 
-private val RainTop = Color(0xFF1B2230)
-private val RainBottom = Color(0xFF283347)
-private val SunTop = Color(0xFFFDF3E7)
-private val SunBottom = Color(0xFFE5A645)
-
-private fun rainAmount(weather: Float): Float = (-weather).coerceIn(0f, 1f)
-private fun sunAmount(weather: Float): Float = weather.coerceIn(0f, 1f)
-
 /**
- * The Capture sheet is itself the weather: drag the header / canvas left for
- * Dusk Rain, right for Golden Sun, rest anywhere in between for Mist. The text
- * field keeps its own vertical scroll and never loses cursor selection.
+ * The Capture sheet carries a discrete mood bar: one mood, or two blended in
+ * tap order. The full-height ambient gradient follows the selection, and the
+ * text field keeps its own vertical scroll without losing cursor selection.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -137,6 +145,7 @@ fun CaptureSheet(
     existingSparks: Set<String> = emptySet(),
     existingTags: List<MomentTagEntity> = emptyList(),
     existingPhotos: List<MomentPhotoEntity> = emptyList(),
+    initialMoods: List<Mood> = emptyList(),
     forceRainRoom: Boolean = false,
     forceUnsent: Boolean = false,
     showSwipeHint: Boolean = false,
@@ -168,23 +177,89 @@ fun CaptureSheet(
         }
     }
 
+    // Camera capture uses the system camera app, so Sonder needs no CAMERA
+    // permission and no camera preview code of its own. The shot is copied into
+    // the vault immediately, then the cache file is removed.
+    val cameraScope = rememberCoroutineScope()
+    // The name survives recreation (low memory in the camera app) so a shot is
+    // never lost just because the capture sheet was recreated on return.
+    var pendingCameraName by rememberSaveable { mutableStateOf<String?>(null) }
+    // TakePicture() does not grant the camera app write access to the output
+    // URI itself; without the explicit grant many camera apps fail with a
+    // SecurityException and return "cancelled".
+    val cameraContract = remember {
+        object : ActivityResultContract<Uri, Boolean>() {
+            override fun createIntent(context: Context, input: Uri): Intent =
+                Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                    .putExtra(MediaStore.EXTRA_OUTPUT, input)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+
+            override fun parseResult(resultCode: Int, intent: Intent?): Boolean =
+                resultCode == Activity.RESULT_OK
+        }
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(cameraContract) { success ->
+        val name = pendingCameraName
+        pendingCameraName = null
+        val file = name?.let { File(File(context.cacheDir, "camera"), it) }
+        if (!success || file == null || file.length() == 0L) {
+            file?.delete()
+        } else {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            cameraScope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    val name = PhotoVaultManager(context).copyFromUri(uri)
+                    file.delete()
+                    name
+                }
+                if (saved != null &&
+                    photoSlots.size < PhotoVaultManager.MAX_PHOTOS_PER_MOMENT
+                ) {
+                    photoSlots = photoSlots + PhotoSlot(fileName = saved)
+                    captionTarget = photoSlots.lastIndex
+                }
+            }
+        }
+    }
+    fun launchCamera() {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val name = "${UUID.randomUUID()}.jpg"
+        val file = File(dir, name)
+        pendingCameraName = name
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        runCatching { cameraLauncher.launch(uri) }.onFailure {
+            pendingCameraName = null
+            file.delete()
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose { audio.release() }
     }
 
-    val initialWeather = when {
-        existing?.weatherScore != null -> existing.weatherScore ?: 0f
-        existing?.isRainRoom == true || forceRainRoom -> -0.85f
-        else -> 0f
+    val fallbackMood = Mood.fromScore(
+        existing?.weatherScore ?: if (existing?.isRainRoom == true || forceRainRoom) -0.8f else null
+    )
+    var selectedMoods by remember {
+        mutableStateOf(
+            if (initialMoods.isNotEmpty()) initialMoods.take(2)
+            else listOfNotNull(fallbackMood)
+        )
     }
-
-    var weather by remember { mutableFloatStateOf(initialWeather) }
-    var userSwiped by remember { mutableStateOf(false) }
+    var userChoseMood by remember { mutableStateOf(initialMoods.isNotEmpty()) }
     var bodyText by remember { mutableStateOf(existing?.bodyText.orEmpty()) }
     var selectedSparks by remember { mutableStateOf(existingSparks) }
     var sparkQuery by remember { mutableStateOf("") }
     var countAsGood by remember {
-        mutableStateOf(existing?.countsAsGood ?: (initialWeather > 0.24f))
+        mutableStateOf(existing?.countsAsGood ?: selectedMoods.contains(Mood.BRIGHT))
     }
     var isUnsent by remember { mutableStateOf(existing?.isUnsent ?: forceUnsent) }
     var audioFileName by remember { mutableStateOf(existing?.audioFileName) }
@@ -199,26 +274,37 @@ fun CaptureSheet(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showLetGoConfirm by remember { mutableStateOf(false) }
     var showSealDialog by remember { mutableStateOf(false) }
-    var canvasWidth by remember { mutableFloatStateOf(1f) }
-    var lastDetent by remember { mutableStateOf(0) }
 
-    val animatedWeather by animateFloatAsState(
-        targetValue = weather,
-        label = "weather_canvas"
+    val weatherScore = Mood.scoreOf(selectedMoods)
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val surface = MaterialTheme.colorScheme.surface
+    val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
+    val topTarget = when {
+        selectedMoods.isEmpty() -> surface
+        else -> {
+            val mood = selectedMoods.first()
+            lerp(surface, mood.wash(dark), if (mood == Mood.ORDINARY) 0.12f else 0.32f)
+        }
+    }
+    val bottomTarget = when {
+        selectedMoods.isEmpty() -> surfaceVariant
+        selectedMoods.size == 1 -> {
+            val mood = selectedMoods.first()
+            lerp(surfaceVariant, mood.wash(dark), if (mood == Mood.ORDINARY) 0.16f else 0.44f)
+        }
+        else -> lerp(surfaceVariant, selectedMoods[1].wash(dark), 0.44f)
+    }
+    val topColor by animateColorAsState(
+        targetValue = topTarget,
+        animationSpec = tween(650),
+        label = "mood_ambient_top"
     )
-    val rain = rainAmount(animatedWeather)
-    val sun = sunAmount(animatedWeather)
-    val topColor = when {
-        rain > 0f -> lerp(MaterialTheme.colorScheme.surface, RainTop, rain)
-        sun > 0f -> lerp(MaterialTheme.colorScheme.surface, SunTop, sun)
-        else -> MaterialTheme.colorScheme.surface
-    }
-    val bottomColor = when {
-        rain > 0f -> lerp(MaterialTheme.colorScheme.surface, RainBottom, rain)
-        sun > 0f -> lerp(MaterialTheme.colorScheme.surfaceVariant, SunBottom, sun)
-        else -> MaterialTheme.colorScheme.surfaceVariant
-    }
-    val onCanvas = if (rain > 0.55f) Color(0xFFE6ECF5) else MaterialTheme.colorScheme.onSurface
+    val bottomColor by animateColorAsState(
+        targetValue = bottomTarget,
+        animationSpec = tween(650),
+        label = "mood_ambient_bottom"
+    )
+    val onCanvas = MaterialTheme.colorScheme.onSurface
 
     LaunchedEffect(recording, paused) {
         while (recording && !paused) {
@@ -277,15 +363,20 @@ fun CaptureSheet(
         }
     }
 
-    fun weatherDetent(value: Float) {
-        val detent = when {
-            value <= -0.6f -> -1
-            value >= 0.6f -> 1
-            else -> 0
+    fun toggleMood(mood: Mood) {
+        if (!userChoseMood) {
+            userChoseMood = true
+            if (showSwipeHint) onSwipeHintConsumed()
         }
-        if (detent != lastDetent) {
-            lastDetent = detent
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        selectedMoods = when {
+            mood == Mood.UNCLEAR ->
+                if (selectedMoods == listOf(Mood.UNCLEAR)) emptyList() else listOf(Mood.UNCLEAR)
+            selectedMoods.contains(Mood.UNCLEAR) -> listOf(mood)
+            selectedMoods.contains(mood) -> selectedMoods.filterNot { it == mood }
+            selectedMoods.size < 2 -> selectedMoods + mood
+            // Keep the newest pair, preserving tap order for the diagonal split.
+            else -> selectedMoods.drop(1) + mood
         }
     }
 
@@ -298,33 +389,14 @@ fun CaptureSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight()
                 .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp)
                 .padding(bottom = 30.dp)
         ) {
-            // Dedicated weather drag layer (header + atmospheric band).
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onSizeChanged { canvasWidth = it.width.toFloat().coerceAtLeast(1f) }
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { userSwiped = true },
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                weather = (weather + (dragAmount / canvasWidth) * 2f)
-                                    .coerceIn(-1f, 1f)
-                                weatherDetent(weather)
-                            }
-                        )
-                    }
-                    .semantics {
-                        contentDescription =
-                            "Weather canvas. Swipe left for rain, right for sun."
-                    }
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -355,42 +427,20 @@ fun CaptureSheet(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                        .padding(horizontal = 2.dp)
-                ) {
-                    // A thin atmospheric rail: no numbers, just a soft position cue.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .align(Alignment.Center)
-                            .background(onCanvas.copy(alpha = 0.18f), RoundedCornerShape(2.dp))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .padding(start = ((weather + 1f) / 2f * 300f).dp)
-                            .align(Alignment.CenterStart)
-                            .height(8.dp)
-                            .fillMaxWidth(0.06f)
-                            .background(onCanvas.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                    )
-                }
+                Spacer(modifier = Modifier.height(12.dp))
+                // Discrete "4 + Blend" mood bar: tap one, tap a second to blend.
+                MoodBar(
+                    selected = selectedMoods,
+                    onToggle = ::toggleMood,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 if (showSwipeHint) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    TextButton(
-                        onClick = onSwipeHintConsumed,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "← rain   ·   swipe the canvas   ·   sun →",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = onCanvas.copy(alpha = 0.7f)
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Text(
+                        text = "Tap a mood — tap a second to blend. The last pill is for days words don't fit.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = onCanvas.copy(alpha = 0.55f)
+                    )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
             }
@@ -400,11 +450,7 @@ fun CaptureSheet(
                 value = bodyText,
                 onValueChange = { text ->
                     bodyText = text
-                    val suggestion = toneRouter.suggestDayState(text)?.toWeatherScore()
-                    suggestedWeather = suggestion
-                    if (!userSwiped && suggestion != null && kotlin.math.abs(suggestion) > 0.24f) {
-                        weather = suggestion
-                    }
+                    suggestedWeather = toneRouter.suggestDayState(text)?.toWeatherScore()
                 },
                 placeholder = {
                     Text(
@@ -417,10 +463,10 @@ fun CaptureSheet(
                 maxLines = 12
             )
 
-            if (suggestedWeather != null && !userSwiped) {
+            if (suggestedWeather != null && selectedMoods.isEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "The canvas is reading the tone of your words. Swipe to change it.",
+                    text = "Your words carry a tone — choose the mood above only if it fits.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                 )
@@ -553,7 +599,14 @@ fun CaptureSheet(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.size(6.dp))
-                        Text("Add")
+                        Text("Library")
+                    }
+                    IconButton(onClick = { launchCamera() }) {
+                        Icon(
+                            Icons.Outlined.PhotoCamera,
+                            contentDescription = "Take a photo",
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
@@ -697,7 +750,7 @@ fun CaptureSheet(
             Spacer(modifier = Modifier.height(16.dp))
             ToggleRow(
                 title = "Count this as a good moment",
-                subtitle = if (weather <= -0.25f) "Heavy moments rest quietly in the Rain Room." else null,
+                subtitle = if (selectedMoods.contains(Mood.HEAVY)) "Heavy moments rest quietly in the Rain Room." else null,
                 checked = countAsGood && !isUnsent,
                 enabled = !isUnsent,
                 onCheckedChange = { countAsGood = it }
@@ -742,7 +795,8 @@ fun CaptureSheet(
                             CaptureDraft(
                                 date = date,
                                 bodyText = trimmed,
-                                weatherScore = weather.takeUnless { kotlin.math.abs(it) < 0.06f },
+                                moods = selectedMoods,
+                                weatherScore = weatherScore,
                                 countAsGood = countAsGood && !isUnsent,
                                 sparks = selectedSparks,
                                 isUnsent = isUnsent,
@@ -815,7 +869,8 @@ fun CaptureSheet(
                     CaptureDraft(
                         date = date,
                         bodyText = bodyText.trim(),
-                        weatherScore = weather.takeUnless { kotlin.math.abs(it) < 0.06f },
+                        moods = selectedMoods,
+                        weatherScore = weatherScore,
                         countAsGood = false,
                         sparks = selectedSparks,
                         isUnsent = false,

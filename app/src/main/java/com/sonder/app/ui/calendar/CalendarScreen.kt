@@ -50,16 +50,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.EmergentDayWeather
+import com.sonder.app.mood.Mood
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.ui.components.DayWeatherMarker
 import com.sonder.app.ui.components.MomentPhotoStrip
+import com.sonder.app.ui.components.MoodIcon
+import com.sonder.app.ui.components.ink
+import com.sonder.app.ui.components.moodTileBrush
 import com.sonder.app.ui.components.PhotoThumbnail
 import com.sonder.app.ui.components.ScreenHeader
 import com.sonder.app.ui.components.auraColor
@@ -78,6 +83,7 @@ fun CalendarScreen(
     allMoments: List<MomentEntity>,
     selectedDayMoments: List<MomentEntity>,
     photosByMoment: Map<Long, List<MomentPhotoEntity>> = emptyMap(),
+    dayMoods: Map<String, List<Mood>> = emptyMap(),
     chapters: List<ChapterEntity>,
     onSelectDate: (LocalDate) -> Unit,
     onCaptureForDate: (LocalDate, MomentEntity?) -> Unit,
@@ -162,6 +168,7 @@ fun CalendarScreen(
                                 DayCell(
                                     date = date,
                                     moments = dayMoments,
+                                    moods = dayMoods[iso].orEmpty(),
                                     chapters = chapters.filter { it.covers(iso) },
                                     selected = date == selectedDate,
                                     modifier = Modifier.weight(1f),
@@ -318,26 +325,34 @@ fun CalendarScreen(
 private fun DayCell(
     date: LocalDate,
     moments: List<MomentEntity>,
+    moods: List<Mood>,
     chapters: List<ChapterEntity>,
     selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val weather = EmergentDayWeather.derive(moments)
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val moodBrush = moodTileBrush(moods, dark)
+    val shape = RoundedCornerShape(10.dp)
+    val plainWash = if (selected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+    }
     Column(
         modifier = modifier
             .aspectRatio(0.78f)
             .padding(2.dp)
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                else MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-                RoundedCornerShape(10.dp)
+            .then(
+                if (moodBrush != null) Modifier.background(moodBrush, shape)
+                else Modifier.background(plainWash, shape)
             )
             .then(
                 if (selected) Modifier.border(
                     1.dp,
                     MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                    RoundedCornerShape(10.dp)
+                    shape
                 ) else Modifier
             )
             .clickable(onClick = onClick)
@@ -347,11 +362,17 @@ private fun DayCell(
         Text(
             text = date.dayOfMonth.toString(),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
         )
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            if (weather != null) {
-                DayWeatherMarker(weather = weather, size = 16.dp)
+            when {
+                // Two-mood days keep the first-selected icon so the cell stays clean.
+                moods.isNotEmpty() -> MoodIcon(
+                    mood = moods.first(),
+                    size = 18.dp,
+                    tint = moods.first().ink(dark)
+                )
+                weather != null -> DayWeatherMarker(weather = weather, size = 16.dp)
             }
         }
         if (chapters.isNotEmpty()) {

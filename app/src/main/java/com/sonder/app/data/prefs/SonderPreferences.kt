@@ -28,7 +28,9 @@ data class SonderSettings(
     val dismissedWhisperIso: String? = null,
     val swipeHintSeen: Boolean = false,
     val lastWelcomeIso: String? = null,
-    val lastEnvelopeNoticeIso: String? = null
+    val lastEnvelopeNoticeIso: String? = null,
+    /** False only for the placeholder value before DataStore has emitted. */
+    val loaded: Boolean = false
 )
 
 private val Context.sonderDataStore by preferencesDataStore(name = "sonder_prefs")
@@ -73,7 +75,8 @@ class SonderPreferences(private val context: Context) {
             dismissedWhisperIso = prefs[Keys.DISMISSED_WHISPER],
             swipeHintSeen = prefs[Keys.SWIPE_HINT_SEEN] ?: false,
             lastWelcomeIso = prefs[Keys.WELCOME_ISO],
-            lastEnvelopeNoticeIso = prefs[Keys.ENVELOPE_NOTICE]
+            lastEnvelopeNoticeIso = prefs[Keys.ENVELOPE_NOTICE],
+            loaded = true
         )
     }
 

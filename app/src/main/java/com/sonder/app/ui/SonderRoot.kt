@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
@@ -39,7 +40,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.OpenWhenEnvelopeEntity
 import com.sonder.app.ui.calendar.CalendarScreen
@@ -57,6 +65,15 @@ import com.sonder.app.util.DateDisplayFormatter
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
+/**
+ * Per-process app-lock state. Survives configuration changes (rotation keeps
+ * the app open) but never the process itself, so a killed app always asks for
+ * the PIN again. Deliberately not saved to disk.
+ */
+private object AppLockSession {
+    var unlocked = false
+}
+
 @Composable
 fun SonderRoot(viewModel: SonderViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -65,11 +82,65 @@ fun SonderRoot(viewModel: SonderViewModel) {
 
     LaunchedEffect(Unit) { viewModel.rescheduleReminderIfNeeded() }
 
-    var unlocked by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(state.settings.appLockEnabled, state.settings.pinHash) {
-        if (unlocked == null) {
-            unlocked = !state.settings.appLockEnabled || state.settings.pinHash == null
+    // 0 = still resolving the setting, 1 = open, 2 = locked.
+    var lockState by remember {
+        mutableStateOf(if (AppLockSession.unlocked) 1 else 0)
+    }
+    LaunchedEffect(
+        state.settings.loaded,
+        state.settings.appLockEnabled,
+        state.settings.pinHash
+    ) {
+        if (state.settings.loaded && lockState == 0) {
+            lockState = when {
+                !state.settings.appLockEnabled || state.settings.pinHash == null -> 1
+                AppLockSession.unlocked -> 1
+                else -> 2
+            }
         }
+    }
+
+    // Re-lock after twenty seconds away. The grace period avoids locking while
+    // the system photo picker, camera or biometric sheet is briefly on top; an
+    // in-progress capture is not lost because it stays in ViewModel state and
+    // reappears after unlocking.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var backgroundedAt by remember { mutableStateOf(0L) }
+    DisposableEffect(
+        lifecycleOwner,
+        state.settings.appLockEnabled,
+        state.settings.pinHash
+    ) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (activity?.isChangingConfigurations != true) {
+                        backgroundedAt = SystemClock.elapsedRealtime()
+                        // The separate Rain Room / Unsent PIN is per-session.
+                        viewModel.lockVault()
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    val awayFor = if (backgroundedAt == 0L) {
+                        0L
+                    } else {
+                        SystemClock.elapsedRealtime() - backgroundedAt
+                    }
+                    if (lockState == 1 &&
+                        state.settings.appLockEnabled &&
+                        state.settings.pinHash != null &&
+                        awayFor >= 20_000L
+                    ) {
+                        AppLockSession.unlocked = false
+                        lockState = 2
+                    }
+                    backgroundedAt = 0L
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     SonderTheme(mode = state.settings.themeMode) {
@@ -80,17 +151,22 @@ fun SonderRoot(viewModel: SonderViewModel) {
         }
         val baseMood = TimeOfDayMood.current().forDarkTheme(darkTheme)
 
-        val isUnlocked = unlocked
-        if (isUnlocked == null) {
+        if (lockState == 0) {
             Box(modifier = Modifier.fillMaxSize())
             return@SonderTheme
         }
 
-        if (!isUnlocked) {
+        if (lockState == 2) {
             LockScreen(
-                onUnlock = { unlocked = true },
+                onUnlock = {
+                    AppLockSession.unlocked = true
+                    lockState = 1
+                },
                 onVerifyPin = { pin -> viewModel.verifyPin(pin) },
-                onEraseAll = { viewModel.deleteAllData() }
+                onEraseAll = {
+                    AppLockSession.unlocked = false
+                    viewModel.deleteAllData()
+                }
             )
             return@SonderTheme
         }
@@ -116,7 +192,18 @@ private fun MainVault(
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var route by remember { mutableStateOf(Screen.HOME) }
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val route = remember(backStackEntry) {
+        Screen.entries.firstOrNull { it.route == backStackEntry?.destination?.route }
+            ?: Screen.HOME
+    }
+    fun go(screen: Screen) {
+        navController.navigate(screen.route) {
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
     var captureRequest by remember { mutableStateOf<CaptureRequest?>(null) }
     var selectedEnvelope by remember { mutableStateOf<OpenWhenEnvelopeEntity?>(null) }
 
@@ -165,7 +252,13 @@ private fun MainVault(
                     navItems.forEach { (screen, icon: ImageVector, label) ->
                         NavigationBarItem(
                             selected = route == screen,
-                            onClick = { route = screen },
+                            onClick = {
+                                navController.navigate(screen.route) {
+                                    popUpTo(Screen.HOME.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
                             icon = { Icon(icon, contentDescription = label) },
                             label = { Text(label) },
                             colors = NavigationBarItemDefaults.colors(
@@ -182,7 +275,13 @@ private fun MainVault(
         ) { padding ->
             val modifier = Modifier.fillMaxSize().padding(padding)
             Box(modifier = modifier) {
-                when (route) {
+                NavHost(
+                    navController = navController,
+                    startDestination = Screen.HOME.route
+                ) {
+                    Screen.entries.forEach { screen ->
+                        composable(screen.route) {
+                            when (screen) {
                     Screen.HOME -> HomeScreen(
                         goodDayCount = state.goodDayCount,
                         totalMomentCount = state.totalMomentCount,
@@ -215,9 +314,9 @@ private fun MainVault(
                         },
                         onConfirmTag = viewModel::confirmTag,
                         onDismissTag = viewModel::dismissTag,
-                        onOpenRainRoom = { route = Screen.RAIN_ROOM },
+                        onOpenRainRoom = { go(Screen.RAIN_ROOM) },
                         onRollReRead = viewModel::rollReRead,
-                        onOpenSettings = { route = Screen.SETTINGS },
+                        onOpenSettings = { go(Screen.SETTINGS) },
                         onChapterKeepGoing = viewModel::keepChapterGoing,
                         onChapterEnded = { viewModel.closeChapter(it) }
                     )
@@ -227,6 +326,7 @@ private fun MainVault(
                         allMoments = state.allMoments,
                         selectedDayMoments = state.selectedDayMoments,
                         photosByMoment = state.photosByMoment,
+                        dayMoods = state.dayMoods,
                         chapters = state.chapters,
                         onSelectDate = viewModel::selectDate,
                         onCaptureForDate = { date, existing ->
@@ -268,7 +368,7 @@ private fun MainVault(
                                 }
                             }
                         },
-                        onOpenSettings = { route = Screen.SETTINGS }
+                        onOpenSettings = { go(Screen.SETTINGS) }
                     )
 
                     Screen.THREADS -> ThreadsScreen(
@@ -287,7 +387,7 @@ private fun MainVault(
                                 existing = moment
                             ) { captureRequest = it }
                         },
-                        onOpenSettings = { route = Screen.SETTINGS }
+                        onOpenSettings = { go(Screen.SETTINGS) }
                     )
 
                     Screen.RAIN_ROOM -> RainRoomScreen(
@@ -328,7 +428,7 @@ private fun MainVault(
                     Screen.SETTINGS -> SettingsScreen(
                         settings = state.settings,
                         momentCount = state.totalMomentCount,
-                        onBack = { route = Screen.HOME },
+                        onBack = { navController.popBackStack(Screen.HOME.route, inclusive = false) },
                         onOpenBatterySettings = {
                             val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -345,10 +445,15 @@ private fun MainVault(
                         onExportBackup = viewModel::exportEncrypted,
                         onRestore = viewModel::restoreEncrypted,
                         onDeleteAll = viewModel::deleteAllData,
+                        onRebuildIndex = viewModel::rebuildSearchIndex,
+                        onLoadEngineStatus = viewModel::searchEngineStatus,
                         onNotify = { message ->
                             scope.launch { snackbar.showSnackbar(message) }
                         }
                     )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -371,6 +476,7 @@ private fun MainVault(
             existingSparks = existingSparks,
             existingTags = existingTags,
             existingPhotos = existingPhotos,
+            initialMoods = state.dayMoods[DateDisplayFormatter.toStorageIso(request.date)].orEmpty(),
             forceRainRoom = request.forceRainRoom,
             forceUnsent = request.forceUnsent,
             showSwipeHint = !state.settings.swipeHintSeen,

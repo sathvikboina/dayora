@@ -132,6 +132,10 @@ class AudioNoteManager(private val context: Context) {
         runCatching { fileFor(fileName).delete() }
     }
 
+    fun allFileNames(): Set<String> =
+        runCatching { vaultDir().listFiles()?.map { it.name }?.toSet().orEmpty() }
+            .getOrDefault(emptySet())
+
     fun play(fileName: String, onFinished: () -> Unit = {}) {
         stopPlayback()
         val file = fileFor(fileName)

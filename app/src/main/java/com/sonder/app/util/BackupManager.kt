@@ -3,10 +3,12 @@ package com.sonder.app.util
 import android.content.Context
 import android.net.Uri
 import com.sonder.app.data.local.entity.ChapterEntity
+import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
 import com.sonder.app.data.local.entity.OpenWhenEnvelopeEntity
+import com.sonder.app.mood.Mood
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -37,7 +39,8 @@ data class ImportedEnvelope(
 data class RestoreBundle(
     val moments: List<ImportedMoment>,
     val chapters: List<ImportedChapter>,
-    val envelopes: List<ImportedEnvelope>
+    val envelopes: List<ImportedEnvelope>,
+    val dayMoods: List<DayMoodEntity> = emptyList()
 )
 
 /**
@@ -50,7 +53,7 @@ data class RestoreBundle(
  */
 object BackupManager {
 
-    private const val SCHEMA_VERSION = 2
+    private const val SCHEMA_VERSION = 3
     private const val ITERATIONS = 120_000
     private const val KEY_BITS = 256
     private const val GCM_TAG_BITS = 128
@@ -95,6 +98,7 @@ object BackupManager {
         photos: List<MomentPhotoEntity>,
         chapters: List<ChapterEntity>,
         envelopes: List<OpenWhenEnvelopeEntity>,
+        dayMoods: List<DayMoodEntity>,
         password: String
     ) {
         val tagsByMoment = tags.groupBy { it.momentId }
@@ -154,6 +158,17 @@ object BackupManager {
                         put("last_checkin_date", c.lastCheckinDate ?: JSONObject.NULL)
                         put("created_at", c.createdAt)
                     })
+                }
+            })
+            put("day_moods", JSONArray().apply {
+                dayMoods.forEach { day ->
+                    val moods = Mood.parseCsv(day.moods).map { it.id }
+                    if (moods.isNotEmpty()) {
+                        put(JSONObject().apply {
+                            put("date", day.localDate)
+                            put("moods", JSONArray(moods))
+                        })
+                    }
                 }
             })
             put("envelopes", JSONArray().apply {
@@ -251,7 +266,11 @@ object BackupManager {
             val json = chapterArray.getJSONObject(i)
             val cover = json.optString("cover_photo_uri")
                 .takeIf { it.isNotBlank() && it != "null" }
-            cover?.let { restoreChapterCover(context, it, json.optString("cover_photo_base64")) }
+            // Only keep the reference when the image actually exists after the
+            // restore attempt, otherwise the chapter would point at a missing file.
+            val restoredCover = cover?.takeIf {
+                restoreChapterCover(context, it, json.optString("cover_photo_base64"))
+            }
             chapters += ImportedChapter(
                 ChapterEntity(
                     title = json.getString("title"),
@@ -260,7 +279,7 @@ object BackupManager {
                     startDate = json.getString("start_date"),
                     endDate = json.optString("end_date").takeIf { it.isNotBlank() && it != "null" },
                     plannedEndDate = json.optString("planned_end_date").takeIf { it.isNotBlank() && it != "null" },
-                    coverPhotoUri = cover,
+                    coverPhotoUri = restoredCover,
                     lastCheckinDate = json.optString("last_checkin_date").takeIf { it.isNotBlank() && it != "null" },
                     createdAt = json.optLong("created_at", System.currentTimeMillis())
                 )
@@ -285,7 +304,25 @@ object BackupManager {
             )
         }
 
-        return RestoreBundle(moments, chapters, envelopes)
+        val dayMoods = ArrayList<DayMoodEntity>()
+        val dayMoodArray = root.optJSONArray("day_moods") ?: JSONArray()
+        for (i in 0 until dayMoodArray.length()) {
+            val json = dayMoodArray.getJSONObject(i)
+            val date = json.optString("date")
+                .takeIf { it.isNotBlank() && it != "null" }
+                ?: continue
+            val moods = ArrayList<String>()
+            val moodArray = json.optJSONArray("moods") ?: JSONArray()
+            for (j in 0 until moodArray.length()) {
+                Mood.fromId(moodArray.optString(j))?.let { moods += it.id }
+            }
+            val csv = Mood.toCsv(moods.mapNotNull { Mood.fromId(it) })
+            if (csv.isNotBlank()) {
+                dayMoods += DayMoodEntity(localDate = date, moods = csv)
+            }
+        }
+
+        return RestoreBundle(moments, chapters, envelopes, dayMoods)
     }
 
     // ------------------------------------------------------------------
@@ -369,15 +406,23 @@ object BackupManager {
         return runCatching { base64(file.readBytes()) }.getOrNull()
     }
 
-    private fun restoreChapterCover(context: Context, fileName: String, encoded: String?) {
-        if (encoded.isNullOrBlank() || encoded == "null") return
+    private fun restoreChapterCover(context: Context, fileName: String, encoded: String?): Boolean {
         val safeName = fileName.takeIf {
             it.matches(Regex("[A-Za-z0-9-]{8,64}\\.(jpg|jpeg|png|webp)"))
-        } ?: return
+        } ?: return false
         val dir = File(context.filesDir, "photo_vault").apply { mkdirs() }
         val target = File(dir, safeName)
-        if (target.exists() && target.length() > 0L) return
-        runCatching { target.writeBytes(Base64.getDecoder().decode(encoded)) }
+        if (target.exists() && target.length() > 0L) return true
+        if (encoded.isNullOrBlank() || encoded == "null") return false
+        return runCatching {
+            val bytes = Base64.getDecoder().decode(encoded)
+            if (bytes.isEmpty()) {
+                false
+            } else {
+                target.writeBytes(bytes)
+                target.length() > 0L
+            }
+        }.getOrDefault(false)
     }
 
     private fun restorePhoto(context: Context, json: JSONObject): String? {

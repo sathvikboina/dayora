@@ -13,6 +13,7 @@ import com.sonder.app.R
 import com.sonder.app.SonderApp
 import com.sonder.app.data.local.SonderDatabase
 import com.sonder.app.data.local.entity.ChapterEntity
+import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.EmergentDayWeather
 import com.sonder.app.data.local.entity.MomentEmbeddingEntity
 import com.sonder.app.data.local.entity.MomentEntity
@@ -23,7 +24,9 @@ import com.sonder.app.data.prefs.SonderPreferences
 import com.sonder.app.data.prefs.SonderSettings
 import com.sonder.app.data.prefs.ThemeMode
 import com.sonder.app.ml.EmbeddingEngine
+import com.sonder.app.ml.EmbeddingWorker
 import com.sonder.app.ml.EntityExtractor
+import com.sonder.app.mood.Mood
 import com.sonder.app.ml.VectorMath
 import com.sonder.app.reminder.ReminderScheduler
 import com.sonder.app.security.PinHasher
@@ -34,12 +37,16 @@ import com.sonder.app.util.ChapterRecap
 import com.sonder.app.util.DateDisplayFormatter
 import com.sonder.app.util.RecapCardRenderer
 import com.sonder.app.util.PhotoVaultManager
-import com.sonder.app.widget.SonderWidgetProvider
+import com.sonder.app.widget.SonderGlanceWidget
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -96,6 +103,7 @@ data class SonderUiState(
     val unsentMoments: List<MomentEntity> = emptyList(),
     val allTags: List<MomentTagEntity> = emptyList(),
     val photosByMoment: Map<Long, List<MomentPhotoEntity>> = emptyMap(),
+    val dayMoods: Map<String, List<Mood>> = emptyMap(),
     val chapters: List<ChapterEntity> = emptyList(),
     val envelopes: List<OpenWhenEnvelopeEntity> = emptyList(),
     val unlockedEnvelopes: List<OpenWhenEnvelopeEntity> = emptyList(),
@@ -115,6 +123,7 @@ data class SonderUiState(
     val vaultPinConfigured: Boolean = false
 )
 
+@OptIn(FlowPreview::class)
 class SonderViewModel(app: Application) : AndroidViewModel(app) {
 
     private val db = SonderDatabase.getInstance(app)
@@ -190,7 +199,33 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         prefs.setLastEnvelopeNoticeIso(todayIso)
     }
 
-    val uiState: StateFlow<SonderUiState> = combine(
+    /**
+     * Everything derived from the vault itself. This is expensive enough
+     * (grouping every tag, walking every Moment) that it is computed once per
+     * database change on [Dispatchers.Default], not whenever a sheet opens or
+     * a toast appears.
+     */
+    private data class VaultContent(
+        val goodDayCount: Int,
+        val totalMomentCount: Int,
+        val firstMomentDate: LocalDate?,
+        val allMoments: List<MomentEntity>,
+        val todayMoments: List<MomentEntity>,
+        val yesterdayHasMoment: Boolean,
+        val rainRoomMoments: List<MomentEntity>,
+        val unsentMoments: List<MomentEntity>,
+        val allTags: List<MomentTagEntity>,
+        val photosByMoment: Map<Long, List<MomentPhotoEntity>>,
+        val dayMoods: Map<String, List<Mood>>,
+        val chapters: List<ChapterEntity>,
+        val envelopes: List<OpenWhenEnvelopeEntity>,
+        val unlockedEnvelopes: List<OpenWhenEnvelopeEntity>,
+        val threads: List<ThreadSummary>,
+        val insights: List<Insight>,
+        val settings: SonderSettings
+    )
+
+    private val vaultContent = combine(
         dao.observeGoodDayCount(),
         dao.observeTotalMomentCount(),
         dao.observeFirstMomentIsoDate(),
@@ -201,6 +236,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         dao.observeAllPhotos(),
         dao.observeChapters(),
         dao.observeEnvelopes(),
+        dao.observeDayMoods(),
         prefs.settings
     ) { values ->
         val goodDays = values[0] as Int
@@ -220,18 +256,26 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         val chapters = values[8] as List<ChapterEntity>
         @Suppress("UNCHECKED_CAST")
         val envelopes = values[9] as List<OpenWhenEnvelopeEntity>
-        val settings = values[10] as SonderSettings
+        @Suppress("UNCHECKED_CAST")
+        val dayMoodRows = values[10] as List<DayMoodEntity>
+        val settings = values[11] as SonderSettings
 
         val todayIso = DateDisplayFormatter.toStorageIso(LocalDate.now())
         val yesterdayIso = DateDisplayFormatter.toStorageIso(LocalDate.now().minusDays(1))
-        val selectedIso = DateDisplayFormatter.toStorageIso(_selectedDate.value)
         val momentsById = allMoments.associateBy { it.id }
         val visibleTags = allTags.filter { tag -> momentsById.containsKey(tag.momentId) }
+        // Thread grouping and insight maths walk the whole vault; keep that off
+        // the main thread so a save never makes the current screen stutter.
+        val (threads, insights) = withContext(Dispatchers.Default) {
+            buildThreads(visibleTags, momentsById) to buildInsights(allMoments, visibleTags)
+        }
 
-        SonderUiState(
+        VaultContent(
             goodDayCount = goodDays,
             totalMomentCount = totalMoments,
-            firstMomentDate = firstIso?.let { runCatching { DateDisplayFormatter.fromStorageIso(it) }.getOrNull() },
+            firstMomentDate = firstIso?.let {
+                runCatching { DateDisplayFormatter.fromStorageIso(it) }.getOrNull()
+            },
             allMoments = allMoments,
             todayMoments = allMoments.filter { it.localDate == todayIso },
             yesterdayHasMoment = allMoments.any { it.localDate == yesterdayIso },
@@ -239,22 +283,74 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             unsentMoments = unsentMoments,
             allTags = visibleTags,
             photosByMoment = allPhotos.groupBy { it.momentId },
+            dayMoods = dayMoodRows
+                .associate { it.localDate to Mood.parseCsv(it.moods) }
+                .filterValues { it.isNotEmpty() },
             chapters = chapters,
             envelopes = envelopes,
             unlockedEnvelopes = envelopes.filter { !it.isOpened && it.unlockDate <= todayIso },
-            threads = buildThreads(visibleTags, momentsById),
-            insights = buildInsights(allMoments, visibleTags),
+            threads = threads,
+            insights = insights,
+            settings = settings
+        )
+    // A save touches moments, tags, photos and settings in quick succession.
+    // Coalesce those Room invalidations into one rebuild of the derived vault.
+    }.debounce(100)
+
+    val uiState: StateFlow<SonderUiState> = combine(
+        vaultContent,
+        _showWelcomeBack,
+        _selectedDate,
+        _captureDate,
+        _captureExistingMoment,
+        _captureForceRainRoom,
+        _statusMessage,
+        _semanticMatches,
+        _reReadMoment,
+        _vaultUnlocked
+    ) { values ->
+        val content = values[0] as VaultContent
+        val showWelcomeBack = values[1] as Boolean
+        val selectedDate = values[2] as LocalDate
+        val captureDate = values[3] as LocalDate?
+        val captureExistingMoment = values[4] as MomentEntity?
+        val captureForceRainRoom = values[5] as Boolean
+        val statusMessage = values[6] as String?
+        @Suppress("UNCHECKED_CAST")
+        val semanticMatches = values[7] as List<MomentEntity>
+        val reReadMoment = values[8] as MomentEntity?
+        val vaultUnlocked = values[9] as Boolean
+        val selectedIso = DateDisplayFormatter.toStorageIso(selectedDate)
+        val settings = content.settings
+
+        SonderUiState(
+            goodDayCount = content.goodDayCount,
+            totalMomentCount = content.totalMomentCount,
+            firstMomentDate = content.firstMomentDate,
+            allMoments = content.allMoments,
+            todayMoments = content.todayMoments,
+            yesterdayHasMoment = content.yesterdayHasMoment,
+            rainRoomMoments = content.rainRoomMoments,
+            unsentMoments = content.unsentMoments,
+            allTags = content.allTags,
+            photosByMoment = content.photosByMoment,
+            dayMoods = content.dayMoods,
+            chapters = content.chapters,
+            envelopes = content.envelopes,
+            unlockedEnvelopes = content.unlockedEnvelopes,
+            threads = content.threads,
+            insights = content.insights,
             settings = settings,
-            showWelcomeBack = _showWelcomeBack.value,
-            selectedDate = _selectedDate.value,
-            selectedDayMoments = allMoments.filter { it.localDate == selectedIso },
-            captureDate = _captureDate.value,
-            captureExistingMoment = _captureExistingMoment.value,
-            captureForceRainRoom = _captureForceRainRoom.value,
-            statusMessage = _statusMessage.value,
-            semanticMatches = _semanticMatches.value,
-            reReadMoment = _reReadMoment.value,
-            vaultUnlocked = _vaultUnlocked.value,
+            showWelcomeBack = showWelcomeBack,
+            selectedDate = selectedDate,
+            selectedDayMoments = content.allMoments.filter { it.localDate == selectedIso },
+            captureDate = captureDate,
+            captureExistingMoment = captureExistingMoment,
+            captureForceRainRoom = captureForceRainRoom,
+            statusMessage = statusMessage,
+            semanticMatches = semanticMatches,
+            reReadMoment = reReadMoment,
+            vaultUnlocked = vaultUnlocked,
             vaultPinConfigured = settings.vaultLockEnabled && settings.vaultPinHash != null
         )
     }.stateIn(
@@ -365,12 +461,15 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             val saved = withContext(Dispatchers.IO) {
                 runCatching { persistMoment(draft) }
             }
+            // The sheet closes as soon as the text, tags and photos are safely
+            // stored. Search embeddings are computed afterwards so the first
+            // save never waits for the 22 MB MiniLM model to load.
             closeCapture()
             refreshWidget()
             _statusMessage.value = saved.fold(
-                onSuccess = { result ->
+                onSuccess = { persisted ->
                     when {
-                        result == SaveResult.SEALED -> "Envelope sealed."
+                        persisted.result == SaveResult.SEALED -> "Envelope sealed."
                         draft.isUnsent -> "Kept in your unsent drawer."
                         draft.weatherScore != null && draft.weatherScore <= -0.25f -> "Set down in the Rain Room."
                         else -> "Saved to your vault."
@@ -378,10 +477,44 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                 },
                 onFailure = { "Could not save — try again." }
             )
+            val momentId = saved.getOrNull()?.momentId ?: return@launch
+            val source = embeddingSource(draft.bodyText, draft.sparks)
+            if (source.isBlank()) {
+                withContext(Dispatchers.IO) { runCatching { dao.deleteEmbedding(momentId) } }
+                return@launch
+            }
+            launch(Dispatchers.IO) {
+                embedMoment(momentId, source)
+            }
         }
     }
 
-    private suspend fun persistMoment(draft: CaptureDraft): SaveResult {
+    /**
+     * Body text plus the user's own sparks, so a moment can be found by a
+     * person's name even when the prose never mentions it.
+     */
+    private fun embeddingSource(body: String, sparks: Set<String>): String =
+        listOf(body.trim(), sparks.joinToString(" ").trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+
+    private suspend fun embedMoment(momentId: Long, source: String) {
+        runCatching {
+            val embedded = EmbeddingEngine.embedWithVersion(source)
+            if (embedded.vector.any { it != 0f }) {
+                dao.upsertEmbedding(
+                    MomentEmbeddingEntity(
+                        momentId = momentId,
+                        modelVersion = embedded.version,
+                        vectorBlob = VectorMath.floatArrayToBytes(embedded.vector),
+                        computedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun persistMoment(draft: CaptureDraft): PersistedMoment {
         val now = System.currentTimeMillis()
         val existing = _captureExistingMoment.value
         val effectiveDate = resolveDate(draft, existing)
@@ -398,11 +531,17 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                     createdAt = now
                 )
             )
-            return SaveResult.SEALED
+            return PersistedMoment(SaveResult.SEALED, null)
         }
 
-        val weather = draft.weatherScore
-        val isRain = !draft.isUnsent && ((weather ?: 0f) <= -0.25f || _captureForceRainRoom.value)
+        // The discrete moods are the source of truth; weather_score stays as a
+        // compatibility projection for Home, search and older backups.
+        val weather = Mood.scoreOf(draft.moods) ?: draft.weatherScore
+        val isRain = !draft.isUnsent && (
+            (weather ?: 0f) <= -0.25f ||
+                draft.moods.contains(Mood.HEAVY) ||
+                _captureForceRainRoom.value
+            )
         val entity = MomentEntity(
             id = existing?.id ?: 0L,
             localDate = isoDate,
@@ -450,6 +589,17 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
 
         val momentId = dao.saveMomentWithTags(entity, userTags + noticed)
 
+        // A day shares one mood record, so logging another Moment on the same
+        // date updates the single calendar tile rather than duplicating it.
+        if (!draft.isUnsent) {
+            val csv = Mood.toCsv(draft.moods)
+            if (csv.isBlank()) {
+                dao.deleteDayMood(isoDate)
+            } else {
+                dao.upsertDayMood(DayMoodEntity(localDate = isoDate, moods = csv))
+            }
+        }
+
         val previousPhotos = if (existing != null) dao.getPhotosForMoment(existing.id) else emptyList()
         val keptFileNames = mutableSetOf<String>()
         val savedPhotos = draft.photos.mapNotNull { slot ->
@@ -468,23 +618,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             .filter { it.fileName !in keptFileNames }
             .forEach { photoManager.deletePhoto(it.fileName) }
 
-        val source = draft.bodyText.ifBlank { draft.sparks.joinToString(" ") }
-        if (source.isNotBlank()) {
-            val vector = EmbeddingEngine.embed(source)
-            if (vector.any { it != 0f }) {
-                dao.upsertEmbedding(
-                    MomentEmbeddingEntity(
-                        momentId = momentId,
-                        modelVersion = MODEL_VERSION,
-                        vectorBlob = VectorMath.floatArrayToBytes(vector),
-                        computedAt = now
-                    )
-                )
-            }
-        } else {
-            dao.deleteEmbedding(momentId)
-        }
-        return SaveResult.SAVED
+        return PersistedMoment(SaveResult.SAVED, momentId)
     }
 
     private suspend fun resolveDate(draft: CaptureDraft, existing: MomentEntity?): LocalDate {
@@ -501,12 +635,17 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
 
     private enum class SaveResult { SAVED, SEALED }
 
+    private data class PersistedMoment(val result: SaveResult, val momentId: Long?)
+
     fun deleteMoment(moment: MomentEntity) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 moment.audioFileName?.let { audioManager.deleteAudio(it) }
                 dao.getPhotosForMoment(moment.id).forEach { photoManager.deletePhoto(it.fileName) }
                 dao.deleteMomentById(moment.id)
+                if (dao.countMomentsForDate(moment.localDate) == 0) {
+                    dao.deleteDayMood(moment.localDate)
+                }
             }
             closeCapture()
             refreshWidget()
@@ -523,7 +662,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             }
             closeCapture()
             refreshWidget()
-            _statusMessage.value = "Let go. Only the quiet date remains."
+            _statusMessage.value = "Let go. The words are gone; the day stays."
         }
     }
 
@@ -681,13 +820,13 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 val momentId = dao.saveMomentWithTags(moment, emptyList())
                 if (!body.isNullOrBlank()) {
-                    val vector = EmbeddingEngine.embed(body)
-                    if (vector.any { it != 0f }) {
+                    val embedded = EmbeddingEngine.embedWithVersion(body)
+                    if (embedded.vector.any { it != 0f }) {
                         dao.upsertEmbedding(
                             MomentEmbeddingEntity(
                                 momentId = momentId,
-                                modelVersion = MODEL_VERSION,
-                                vectorBlob = VectorMath.floatArrayToBytes(vector),
+                                modelVersion = embedded.version,
+                                vectorBlob = VectorMath.floatArrayToBytes(embedded.vector),
                                 computedAt = now
                             )
                         )
@@ -715,29 +854,62 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
     // Semantic search / re-read
     // ------------------------------------------------------------------
 
+    private var searchJob: Job? = null
+
     fun searchSemantic(query: String) {
+        searchJob?.cancel()
         if (query.isBlank()) {
             _semanticMatches.value = emptyList()
             return
         }
-        viewModelScope.launch {
+        // Debounce typing: the query embedder is a real transformer and each
+        // keystroke would otherwise queue another full inference.
+        searchJob = viewModelScope.launch {
+            delay(220)
             val matches = withContext(Dispatchers.IO) {
-                val queryVector = EmbeddingEngine.embed(query)
+                val embeddedQuery = EmbeddingEngine.embedWithVersion(query)
+                val queryVector = embeddedQuery.vector
                 if (queryVector.all { it == 0f }) return@withContext emptyList()
+                // MiniLM spreads unrelated sentences around 0.1-0.25, while the
+                // hashing fallback keeps unrelated pairs near zero. Use the
+                // threshold that belongs to the embedder that actually produced
+                // this query, and never compare across vector spaces.
+                val version = embeddedQuery.version
+                val isMiniLm = version == EmbeddingEngine.MINILM_VERSION
+                val threshold = if (isMiniLm) 0.28f else 0.08f
                 val embeddings = dao.getAllEmbeddings()
+                    .filter { it.modelVersion == version }
                 val momentsById = dao.getAllMomentsIncludingUnsent()
                     .filter { !it.isUnsent }
                     .associateBy { it.id }
+                val confirmedTags = dao.getAllTags()
+                    .filter { it.userConfirmed }
+                    .groupBy { it.momentId }
+                val terms = query.lowercase()
+                    .split(Regex("[^\\p{L}\\p{N}']+"))
+                    .filter { it.length > 2 }
+                    .toSet()
                 embeddings
                     .mapNotNull { embedding ->
                         val moment = momentsById[embedding.momentId] ?: return@mapNotNull null
-                        val score = VectorMath.cosineSimilarity(
+                        val cosine = VectorMath.cosineSimilarity(
                             queryVector,
                             VectorMath.bytesToFloatArray(embedding.vectorBlob)
                         )
-                        moment to score
+                        val lexical = if (terms.isEmpty()) 0f else {
+                            val haystack = buildString {
+                                append(moment.bodyText.orEmpty())
+                                append(' ')
+                                append(
+                                    confirmedTags[moment.id].orEmpty()
+                                        .joinToString(" ") { it.tagName }
+                                )
+                            }.lowercase()
+                            terms.count { haystack.contains(it) }.toFloat() / terms.size
+                        }
+                        if (cosine < threshold && lexical < 0.5f) return@mapNotNull null
+                        moment to (cosine * 0.82f + lexical * 0.18f)
                     }
-                    .filter { it.second > 0.08f }
                     .sortedByDescending { it.second }
                     .take(8)
                     .map { it.first }
@@ -746,8 +918,21 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun rollReRead() {
-        viewModelScope.launch {
+    /** Runs the model once (on IO) and reports which embedder is active. */
+    suspend fun searchEngineStatus(): String = withContext(Dispatchers.IO) {
+        if (EmbeddingEngine.warmUp()) {
+            "MiniLM · all-MiniLM-L6-v2 (on-device)"
+        } else {
+            "Fallback · lightweight hashing (model unavailable)"
+        }
+    }
+
+    fun rebuildSearchIndex() {
+        EmbeddingWorker.enqueue(getApplication(), force = true)
+        _statusMessage.value = "Rebuilding the search index in the background."
+    }
+
+    fun rollReRead() {        viewModelScope.launch {
             val chosen = withContext(Dispatchers.IO) {
                 val cutoff = LocalDate.now().minusDays(30)
                 val pool = dao.getAllReadableMoments().filter {
@@ -910,6 +1095,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                         dao.getAllPhotos(),
                         dao.getAllChapters(),
                         dao.getAllEnvelopes(),
+                        dao.getAllDayMoods(),
                         password
                     )
                     prefs.markBackupNow()
@@ -947,24 +1133,15 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                             )
                         }
-                        val source = item.moment.bodyText.orEmpty()
-                        if (source.isNotBlank()) {
-                            val vector = EmbeddingEngine.embed(source)
-                            if (vector.any { it != 0f }) {
-                                dao.upsertEmbedding(
-                                    MomentEmbeddingEntity(
-                                        momentId = momentId,
-                                        modelVersion = MODEL_VERSION,
-                                        vectorBlob = VectorMath.floatArrayToBytes(vector)
-                                    )
-                                )
-                            }
-                        }
                         existingKeys += key
                         restored++
                     }
                     bundle.chapters.forEach { dao.upsertChapter(it.chapter.copy(id = 0L)) }
                     bundle.envelopes.forEach { dao.upsertEnvelope(it.envelope.copy(id = 0L)) }
+                    bundle.dayMoods.forEach { dao.upsertDayMood(it) }
+                    // Vectors are rebuilt by the worker after the UI is
+                    // interactive instead of delaying the restore.
+                    EmbeddingWorker.enqueue(getApplication())
                     RestoreReport(restored, bundle.chapters.size, bundle.envelopes.size, skipped)
                 }
             }
@@ -990,8 +1167,14 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 dao.getAllEnvelopes().forEach { envelope ->
                     envelope.audioFileName?.let { audioManager.deleteAudio(it) }
+                    dao.deleteEnvelope(envelope.id)
                 }
                 dao.deleteAllMoments()
+                dao.deleteAllDayMoods()
+                // Sweep anything that was already orphaned, so "delete all"
+                // really leaves no photo or voice note behind.
+                photoManager.allFileNames().forEach { photoManager.deletePhoto(it) }
+                audioManager.allFileNames().forEach { audioManager.deleteAudio(it) }
             }
             _statusMessage.value = "All entries deleted."
             refreshWidget()
@@ -1005,7 +1188,10 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         EmergentDayWeather.derive(listOf(moment))
 
     private fun refreshWidget() {
-        runCatching { SonderWidgetProvider.refresh(getApplication()) }
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            SonderGlanceWidget.refresh(app)
+        }
     }
 
     override fun onCleared() {
@@ -1014,7 +1200,6 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
-        const val MODEL_VERSION = "sonder-hash-384-v2"
         private const val ENVELOPE_NOTIFICATION_ID = 4211
     }
 }
