@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.sonder.app.data.local.dao.MomentDao
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.DayMoodEntity
-import com.sonder.app.data.local.entity.MomentEmbeddingEntity
+import com.sonder.app.data.local.entity.DismissedSuggestionEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
@@ -28,10 +28,10 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         MomentPhotoEntity::class,
         ChapterEntity::class,
         OpenWhenEnvelopeEntity::class,
-        MomentEmbeddingEntity::class,
-        DayMoodEntity::class
+        DayMoodEntity::class,
+        DismissedSuggestionEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class SonderDatabase : RoomDatabase() {
@@ -231,6 +231,62 @@ abstract class SonderDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2.3 retires on-device embeddings (search is lexical now), stores
+         * dismissed "We noticed" suggestions, and makes a Spark unique per
+         * Moment. Existing unconfirmed observations are dropped on purpose:
+         * they are not memories, and anything that truly recurs will be
+         * suggested again by [com.sonder.app.spark.RecurrenceSuggester].
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `moment_embedding`")
+                db.execSQL(
+                    "DELETE FROM `moment_tag` WHERE `user_confirmed` = 0 " +
+                        "AND `source` = 'ML_NOTICED'"
+                )
+                // Keep the confirmed row when the same Spark was stored twice.
+                db.execSQL(
+                    """
+                    DELETE FROM `moment_tag` WHERE `id` NOT IN (
+                        SELECT `id` FROM `moment_tag` AS t1 WHERE `id` = (
+                            SELECT `id` FROM `moment_tag` AS t2
+                            WHERE t2.`moment_id` = t1.`moment_id`
+                              AND t2.`normalized_name` = t1.`normalized_name`
+                            ORDER BY t2.`user_confirmed` DESC, t2.`id` ASC
+                            LIMIT 1
+                        )
+                    )
+                    """.trimIndent()
+                )
+                // A string has one kind. Prefer the confirmed row's kind.
+                db.execSQL(
+                    """
+                    UPDATE `moment_tag` SET `tag_type` = COALESCE((
+                        SELECT t2.`tag_type` FROM `moment_tag` AS t2
+                        WHERE t2.`normalized_name` = `moment_tag`.`normalized_name`
+                        ORDER BY t2.`user_confirmed` DESC, t2.`id` ASC
+                        LIMIT 1
+                    ), `tag_type`)
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "`index_moment_tag_moment_id_normalized_name` " +
+                        "ON `moment_tag` (`moment_id`, `normalized_name`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `dismissed_suggestion` (
+                        `normalized_name` TEXT NOT NULL,
+                        `dismissed_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`normalized_name`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SonderDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: run {
@@ -252,7 +308,7 @@ abstract class SonderDatabase : RoomDatabase() {
                         app,
                         SonderDatabase::class.java,
                         "sonder.db"
-                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     if (encrypted) {
                         builder.openHelperFactory(SupportOpenHelperFactory(passphrase))
                     }

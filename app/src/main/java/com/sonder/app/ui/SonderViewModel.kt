@@ -14,8 +14,8 @@ import com.sonder.app.SonderApp
 import com.sonder.app.data.local.SonderDatabase
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.DayMoodEntity
+import com.sonder.app.data.local.entity.DismissedSuggestionEntity
 import com.sonder.app.data.local.entity.EmergentDayWeather
-import com.sonder.app.data.local.entity.MomentEmbeddingEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
@@ -23,11 +23,11 @@ import com.sonder.app.data.local.entity.OpenWhenEnvelopeEntity
 import com.sonder.app.data.prefs.SonderPreferences
 import com.sonder.app.data.prefs.SonderSettings
 import com.sonder.app.data.prefs.ThemeMode
-import com.sonder.app.ml.EmbeddingEngine
-import com.sonder.app.ml.EmbeddingWorker
-import com.sonder.app.ml.EntityExtractor
 import com.sonder.app.mood.Mood
-import com.sonder.app.ml.VectorMath
+import com.sonder.app.spark.NoticedCorpus
+import com.sonder.app.spark.RecurrenceSuggester
+import com.sonder.app.spark.SparkContext
+import com.sonder.app.spark.SparkText
 import com.sonder.app.reminder.ReminderScheduler
 import com.sonder.app.security.PinHasher
 import com.sonder.app.ui.capture.CaptureDraft
@@ -71,7 +71,8 @@ data class ThreadSummary(
     val lastSeenIso: String,
     val recentExcerpts: List<Pair<String, String>>,
     val momentIds: List<Long>,
-    val hasUnconfirmed: Boolean
+    /** False for a recurring "We noticed" observation that is not a Spark yet. */
+    val isConfirmed: Boolean = true
 )
 
 /**
@@ -108,6 +109,7 @@ data class SonderUiState(
     val envelopes: List<OpenWhenEnvelopeEntity> = emptyList(),
     val unlockedEnvelopes: List<OpenWhenEnvelopeEntity> = emptyList(),
     val threads: List<ThreadSummary> = emptyList(),
+    val noticedThreads: List<ThreadSummary> = emptyList(),
     val insights: List<Insight> = emptyList(),
     val settings: SonderSettings = SonderSettings(),
     val showWelcomeBack: Boolean = false,
@@ -117,7 +119,8 @@ data class SonderUiState(
     val captureExistingMoment: MomentEntity? = null,
     val captureForceRainRoom: Boolean = false,
     val statusMessage: String? = null,
-    val semanticMatches: List<MomentEntity> = emptyList(),
+    val searchMatches: List<MomentEntity> = emptyList(),
+    val sparkContext: SparkContext = SparkContext(),
     val reReadMoment: MomentEntity? = null,
     val vaultUnlocked: Boolean = false,
     val vaultPinConfigured: Boolean = false
@@ -137,7 +140,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
     private val _captureExistingMoment = MutableStateFlow<MomentEntity?>(null)
     private val _captureForceRainRoom = MutableStateFlow(false)
     private val _statusMessage = MutableStateFlow<String?>(null)
-    private val _semanticMatches = MutableStateFlow<List<MomentEntity>>(emptyList())
+    private val _searchMatches = MutableStateFlow<List<MomentEntity>>(emptyList())
     private val _showWelcomeBack = MutableStateFlow(false)
     private val _reReadMoment = MutableStateFlow<MomentEntity?>(null)
     private val _vaultUnlocked = MutableStateFlow(false)
@@ -221,7 +224,9 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         val envelopes: List<OpenWhenEnvelopeEntity>,
         val unlockedEnvelopes: List<OpenWhenEnvelopeEntity>,
         val threads: List<ThreadSummary>,
+        val noticedThreads: List<ThreadSummary>,
         val insights: List<Insight>,
+        val sparkContext: SparkContext,
         val settings: SonderSettings
     )
 
@@ -237,6 +242,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         dao.observeChapters(),
         dao.observeEnvelopes(),
         dao.observeDayMoods(),
+        dao.observeDismissedSuggestions(),
         prefs.settings
     ) { values ->
         val goodDays = values[0] as Int
@@ -258,7 +264,10 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         val envelopes = values[9] as List<OpenWhenEnvelopeEntity>
         @Suppress("UNCHECKED_CAST")
         val dayMoodRows = values[10] as List<DayMoodEntity>
-        val settings = values[11] as SonderSettings
+        @Suppress("UNCHECKED_CAST")
+        val dismissedRows = values[11] as List<DismissedSuggestionEntity>
+        val settings = values[12] as SonderSettings
+        val dismissed = dismissedRows.map { it.normalizedName }.toSet()
 
         val todayIso = DateDisplayFormatter.toStorageIso(LocalDate.now())
         val yesterdayIso = DateDisplayFormatter.toStorageIso(LocalDate.now().minusDays(1))
@@ -266,9 +275,22 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         val visibleTags = allTags.filter { tag -> momentsById.containsKey(tag.momentId) }
         // Thread grouping and insight maths walk the whole vault; keep that off
         // the main thread so a save never makes the current screen stutter.
-        val (threads, insights) = withContext(Dispatchers.Default) {
-            buildThreads(visibleTags, momentsById) to buildInsights(allMoments, visibleTags)
+        val corpus = NoticedCorpus.from(allMoments)
+        val (threads, noticedThreads, insights) = withContext(Dispatchers.Default) {
+            Triple(
+                buildThreads(visibleTags, momentsById),
+                buildNoticedThreads(corpus, visibleTags, dismissed, momentsById),
+                buildInsights(allMoments, visibleTags)
+            )
         }
+        val confirmedSparks = visibleTags.filter { it.userConfirmed }
+        val sparkContext = SparkContext(
+            knownSparks = confirmedSparks.map { it.tagName }.distinct(),
+            kindByNormalized = confirmedSparks
+                .associate { it.normalizedName to it.tagType },
+            corpus = corpus,
+            dismissed = dismissed
+        )
 
         VaultContent(
             goodDayCount = goodDays,
@@ -290,7 +312,9 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             envelopes = envelopes,
             unlockedEnvelopes = envelopes.filter { !it.isOpened && it.unlockDate <= todayIso },
             threads = threads,
+            noticedThreads = noticedThreads,
             insights = insights,
+            sparkContext = sparkContext,
             settings = settings
         )
     // A save touches moments, tags, photos and settings in quick succession.
@@ -305,7 +329,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         _captureExistingMoment,
         _captureForceRainRoom,
         _statusMessage,
-        _semanticMatches,
+        _searchMatches,
         _reReadMoment,
         _vaultUnlocked
     ) { values ->
@@ -317,7 +341,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         val captureForceRainRoom = values[5] as Boolean
         val statusMessage = values[6] as String?
         @Suppress("UNCHECKED_CAST")
-        val semanticMatches = values[7] as List<MomentEntity>
+        val searchMatches = values[7] as List<MomentEntity>
         val reReadMoment = values[8] as MomentEntity?
         val vaultUnlocked = values[9] as Boolean
         val selectedIso = DateDisplayFormatter.toStorageIso(selectedDate)
@@ -339,6 +363,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             envelopes = content.envelopes,
             unlockedEnvelopes = content.unlockedEnvelopes,
             threads = content.threads,
+            noticedThreads = content.noticedThreads,
             insights = content.insights,
             settings = settings,
             showWelcomeBack = showWelcomeBack,
@@ -348,7 +373,8 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             captureExistingMoment = captureExistingMoment,
             captureForceRainRoom = captureForceRainRoom,
             statusMessage = statusMessage,
-            semanticMatches = semanticMatches,
+            searchMatches = searchMatches,
+            sparkContext = content.sparkContext,
             reReadMoment = reReadMoment,
             vaultUnlocked = vaultUnlocked,
             vaultPinConfigured = settings.vaultLockEnabled && settings.vaultPinHash != null
@@ -359,23 +385,29 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         initialValue = SonderUiState()
     )
 
+    /**
+     * Confirmed Sparks only. Grouping is by the string, never by kind: one
+     * string is one thread, and its badge is an attribute you can change.
+     */
     private fun buildThreads(
         tags: List<MomentTagEntity>,
         momentsById: Map<Long, MomentEntity>
     ): List<ThreadSummary> {
         return tags
-            .filter { it.userConfirmed || it.source == MomentTagEntity.SOURCE_ML_NOTICED }
-            .groupBy { "${it.tagType}:${it.normalizedName}" }
-            .mapNotNull { (_, group) ->
-                val canonical = group.firstOrNull { it.userConfirmed }?.tagName ?: group.first().tagName
+            .filter { it.userConfirmed }
+            .groupBy { it.normalizedName }
+            .mapNotNull { (normalized, group) ->
+                val canonical = group.firstOrNull { it.userConfirmed }?.tagName
+                    ?: group.first().tagName
                 val linked = group.mapNotNull { momentsById[it.momentId] }
                     .distinctBy { it.id }
                     .sortedByDescending { it.localDate }
                 if (linked.isEmpty()) return@mapNotNull null
                 ThreadSummary(
                     name = canonical,
-                    normalizedName = group.first().normalizedName,
-                    tagType = group.first().tagType,
+                    normalizedName = normalized,
+                    tagType = group.firstOrNull { it.userConfirmed }?.tagType
+                        ?: group.first().tagType,
                     count = linked.size,
                     lastSeenIso = linked.first().localDate,
                     recentExcerpts = linked.take(3).map { m ->
@@ -383,10 +415,55 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                             (m.bodyText?.takeIf { it.isNotBlank() } ?: "Audio moment")
                     },
                     momentIds = linked.map { it.id },
-                    hasUnconfirmed = group.any { !it.userConfirmed }
+                    isConfirmed = true
                 )
             }
             .sortedByDescending { it.count }
+    }
+
+    /**
+     * Recurring words that are not Sparks yet. Recurrence is the whole point:
+     * nothing is guessed from capitalization, and a one-off word never appears.
+     */
+    private fun buildNoticedThreads(
+        corpus: NoticedCorpus,
+        tags: List<MomentTagEntity>,
+        dismissed: Set<String>,
+        momentsById: Map<Long, MomentEntity>
+    ): List<ThreadSummary> {
+        if (corpus.totalMoments < 2) return emptyList()
+        val confirmed = tags.filter { it.userConfirmed }
+            .mapTo(HashSet()) { it.normalizedName }
+        val maxMoments = if (corpus.totalMoments < 8) Int.MAX_VALUE else {
+            (corpus.totalMoments * 0.28f).toInt().coerceAtLeast(3)
+        }
+        return corpus.momentIdsByTerm.mapNotNull { (normalized, ids) ->
+            if (ids.size < 2) return@mapNotNull null
+            if (ids.size > maxMoments) return@mapNotNull null
+            if (normalized.length < 3) return@mapNotNull null
+            if (normalized in confirmed || normalized in dismissed) return@mapNotNull null
+            if (normalized in RecurrenceSuggester.stopwords) return@mapNotNull null
+            if (normalized.none { it.isLetter() }) return@mapNotNull null
+            val linked = ids.mapNotNull { momentsById[it] }
+                .distinctBy { it.id }
+                .sortedByDescending { it.localDate }
+            if (linked.size < 2) return@mapNotNull null
+            ThreadSummary(
+                name = corpus.displayNames[normalized] ?: normalized,
+                normalizedName = normalized,
+                tagType = MomentTagEntity.TAG_TYPE_SPARK,
+                count = linked.size,
+                lastSeenIso = linked.first().localDate,
+                recentExcerpts = linked.take(2).map { m ->
+                    DateDisplayFormatter.isoToDisplayString(m.localDate) to
+                        (m.bodyText?.takeIf { it.isNotBlank() } ?: "Audio moment")
+                },
+                momentIds = linked.map { it.id },
+                isConfirmed = false
+            )
+        }
+            .sortedByDescending { it.count }
+            .take(5)
     }
 
     /**
@@ -462,8 +539,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { persistMoment(draft) }
             }
             // The sheet closes as soon as the text, tags and photos are safely
-            // stored. Search embeddings are computed afterwards so the first
-            // save never waits for the 22 MB MiniLM model to load.
+            // stored. Search is lexical, so there is no index to build after.
             closeCapture()
             refreshWidget()
             _statusMessage.value = saved.fold(
@@ -471,46 +547,12 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                     when {
                         persisted.result == SaveResult.SEALED -> "Envelope sealed."
                         draft.isUnsent -> "Kept in your unsent drawer."
-                        draft.weatherScore != null && draft.weatherScore <= -0.25f -> "Set down in the Rain Room."
+                        draft.moods.contains(Mood.HEAVY) -> "Set down in the Rain Room."
                         else -> "Saved to your vault."
                     }
                 },
                 onFailure = { "Could not save — try again." }
             )
-            val momentId = saved.getOrNull()?.momentId ?: return@launch
-            val source = embeddingSource(draft.bodyText, draft.sparks)
-            if (source.isBlank()) {
-                withContext(Dispatchers.IO) { runCatching { dao.deleteEmbedding(momentId) } }
-                return@launch
-            }
-            launch(Dispatchers.IO) {
-                embedMoment(momentId, source)
-            }
-        }
-    }
-
-    /**
-     * Body text plus the user's own sparks, so a moment can be found by a
-     * person's name even when the prose never mentions it.
-     */
-    private fun embeddingSource(body: String, sparks: Set<String>): String =
-        listOf(body.trim(), sparks.joinToString(" ").trim())
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-
-    private suspend fun embedMoment(momentId: Long, source: String) {
-        runCatching {
-            val embedded = EmbeddingEngine.embedWithVersion(source)
-            if (embedded.vector.any { it != 0f }) {
-                dao.upsertEmbedding(
-                    MomentEmbeddingEntity(
-                        momentId = momentId,
-                        modelVersion = embedded.version,
-                        vectorBlob = VectorMath.floatArrayToBytes(embedded.vector),
-                        computedAt = System.currentTimeMillis()
-                    )
-                )
-            }
         }
     }
 
@@ -553,41 +595,40 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             bodyText = draft.bodyText.ifBlank { null },
             audioFileName = draft.audioFileName,
             audioDurationMs = draft.audioDurationMs,
-            mlSuggestedWeather = draft.suggestedWeather,
             createdAt = existing?.createdAt ?: now,
             updatedAt = now
         )
 
-        val dismissed = dao.getAllTags()
-            .filter { !it.userConfirmed && it.source == MomentTagEntity.SOURCE_ML_NOTICED }
-            .map { it.normalizedName }
-            .toSet()
-
+        // A Spark keeps one kind per string. Existing confirmed rows are the
+        // source of truth unless the sheet explicitly changed the kind.
+        val kindByName = dao.getAllTags()
+            .filter { it.userConfirmed }
+            .associate { it.normalizedName to it.tagType }
         val userTags = draft.sparks.map { spark ->
+            val clean = spark.trim()
+            val normalized = SparkText.normalize(clean)
             MomentTagEntity(
                 momentId = entity.id,
-                tagName = spark.trim(),
-                normalizedName = spark.trim().lowercase(),
-                tagType = MomentTagEntity.TAG_TYPE_SPARK,
+                tagName = clean,
+                normalizedName = normalized,
+                tagType = draft.sparkKinds[normalized]
+                    ?: kindByName[normalized]
+                    ?: MomentTagEntity.TAG_TYPE_SPARK,
                 source = MomentTagEntity.SOURCE_USER,
                 userConfirmed = true
             )
-        }.filter { it.tagName.isNotBlank() }
+        }.filter { it.tagName.isNotBlank() && it.normalizedName.isNotBlank() }
 
-        val noticed = EntityExtractor.extract(draft.bodyText, draft.sparks)
-            .filter { it.name.trim().lowercase() !in dismissed }
-            .map { found ->
-                MomentTagEntity(
-                    momentId = entity.id,
-                    tagName = found.name,
-                    normalizedName = found.name.trim().lowercase(),
-                    tagType = found.type,
-                    source = MomentTagEntity.SOURCE_ML_NOTICED,
-                    userConfirmed = false
-                )
+        // Observations are never stored. Only Sparks the user kept become rows.
+        val momentId = dao.saveMomentWithTags(entity, userTags)
+
+        // A badge changed in the sheet applies to every moment with that Spark.
+        userTags.forEach { tag ->
+            val desired = draft.sparkKinds[tag.normalizedName]
+            if (desired != null && desired != kindByName[tag.normalizedName]) {
+                dao.setTagTypeGlobally(tag.normalizedName, desired)
             }
-
-        val momentId = dao.saveMomentWithTags(entity, userTags + noticed)
+        }
 
         // A day shares one mood record, so logging another Moment on the same
         // date updates the single calendar tile rather than duplicating it.
@@ -670,29 +711,106 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
     // Actors / tags
     // ------------------------------------------------------------------
 
-    fun confirmTag(tagId: Long) {
-        viewModelScope.launch { withContext(Dispatchers.IO) { dao.confirmTag(tagId) } }
-    }
-
-    fun dismissTag(tagId: Long) {
-        viewModelScope.launch { withContext(Dispatchers.IO) { dao.dismissTag(tagId) } }
-    }
-
-    fun renameTagGlobally(oldNormalized: String, newName: String) {
-        val clean = newName.trim()
-        if (clean.isBlank()) return
+    /**
+     * A recurring word becomes a Spark on every Moment that carries it, so the
+     * thread starts complete instead of growing one confirmation at a time.
+     */
+    fun confirmNoticed(thread: ThreadSummary) {
+        val name = thread.name.trim()
+        if (name.isBlank()) return
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                dao.renameTagGlobally(oldNormalized, clean, clean.lowercase())
+                val normalized = SparkText.normalize(name)
+                thread.momentIds.forEach { momentId ->
+                    dao.addConfirmedTag(
+                        momentId = momentId,
+                        name = name,
+                        normalized = normalized,
+                        tagType = MomentTagEntity.TAG_TYPE_SPARK,
+                        source = MomentTagEntity.SOURCE_USER
+                    )
+                }
+                dao.clearDismissed(normalized)
+            }
+            _statusMessage.value = "“$name” is a Spark now."
+        }
+    }
+
+    fun dismissNoticed(thread: ThreadSummary) {
+        dismissNoticed(thread.normalizedName, thread.name)
+    }
+
+    /** Permanent: a dismissed word is never suggested again, and is backed up. */
+    fun dismissNoticed(normalized: String, name: String) {
+        if (normalized.isBlank()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.dismissSuggestion(DismissedSuggestionEntity(normalized))
+            }
+            _statusMessage.value = "Okay — no more “$name”."
+        }
+    }
+
+    fun setSparkKind(normalized: String, kind: String) {
+        if (normalized.isBlank()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { dao.setTagTypeGlobally(normalized, kind) }
+        }
+    }
+
+    /**
+     * Renaming a Spark changes the string everywhere. Renaming onto an existing
+     * string merges the two threads instead of creating a duplicate.
+     */
+    fun renameSpark(oldNormalized: String, newName: String, kind: String?) {
+        val clean = newName.trim()
+        if (clean.isBlank()) return
+        val targetNormalized = SparkText.normalize(clean)
+        if (targetNormalized.isBlank()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val existingKinds = dao.getAllTags()
+                    .filter { it.userConfirmed }
+                    .associate { it.normalizedName to it.tagType }
+                val type = kind ?: existingKinds[oldNormalized] ?: MomentTagEntity.TAG_TYPE_SPARK
+                val collides = targetNormalized != oldNormalized &&
+                    existingKinds.containsKey(targetNormalized)
+                if (collides) {
+                    dao.mergeTags(
+                        sourceNormalized = oldNormalized,
+                        targetNormalized = targetNormalized,
+                        targetName = clean,
+                        targetType = type
+                    )
+                } else {
+                    dao.renameTagGlobally(oldNormalized, clean, targetNormalized, type)
+                    dao.clearDismissed(oldNormalized)
+                }
             }
             _statusMessage.value = "Renamed to $clean."
         }
     }
 
-    fun mergeTag(sourceNormalized: String, targetNormalized: String) {
+    fun removeSparkFromMoment(momentId: Long, normalized: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { dao.deleteTagFromMoment(momentId, normalized) }
+            _statusMessage.value = "Removed from this moment."
+        }
+    }
+
+    fun mergeSpark(sourceNormalized: String, targetNormalized: String) {
         if (sourceNormalized == targetNormalized) return
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { dao.mergeTags(sourceNormalized, targetNormalized) }
+            withContext(Dispatchers.IO) {
+                val target = dao.getAllTags()
+                    .firstOrNull { it.userConfirmed && it.normalizedName == targetNormalized }
+                dao.mergeTags(
+                    sourceNormalized,
+                    targetNormalized,
+                    target?.tagName ?: targetNormalized,
+                    target?.tagType ?: MomentTagEntity.TAG_TYPE_SPARK
+                )
+            }
             _statusMessage.value = "Merged."
         }
     }
@@ -818,20 +936,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                     createdAt = now,
                     updatedAt = now
                 )
-                val momentId = dao.saveMomentWithTags(moment, emptyList())
-                if (!body.isNullOrBlank()) {
-                    val embedded = EmbeddingEngine.embedWithVersion(body)
-                    if (embedded.vector.any { it != 0f }) {
-                        dao.upsertEmbedding(
-                            MomentEmbeddingEntity(
-                                momentId = momentId,
-                                modelVersion = embedded.version,
-                                vectorBlob = VectorMath.floatArrayToBytes(embedded.vector),
-                                computedAt = now
-                            )
-                        )
-                    }
-                }
+                dao.saveMomentWithTags(moment, emptyList())
                 // The Moment now owns the audio file; the envelope keeps only its record.
                 dao.updateEnvelope(envelope.copy(isOpened = true, audioFileName = null))
                 "Envelope opened and filed as a Moment."
@@ -851,85 +956,65 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ------------------------------------------------------------------
-    // Semantic search / re-read
+    // Search / re-read
     // ------------------------------------------------------------------
 
     private var searchJob: Job? = null
 
-    fun searchSemantic(query: String) {
+    /**
+     * Ordinary search over the words you actually wrote plus the Sparks you
+     * kept. Every query word must appear somewhere (AND), and results are
+     * ordered so a Spark match outranks a passing mention in a body.
+     */
+    fun searchLexical(query: String) {
         searchJob?.cancel()
         if (query.isBlank()) {
-            _semanticMatches.value = emptyList()
+            _searchMatches.value = emptyList()
             return
         }
-        // Debounce typing: the query embedder is a real transformer and each
-        // keystroke would otherwise queue another full inference.
         searchJob = viewModelScope.launch {
-            delay(220)
+            delay(120)
             val matches = withContext(Dispatchers.IO) {
-                val embeddedQuery = EmbeddingEngine.embedWithVersion(query)
-                val queryVector = embeddedQuery.vector
-                if (queryVector.all { it == 0f }) return@withContext emptyList()
-                // MiniLM spreads unrelated sentences around 0.1-0.25, while the
-                // hashing fallback keeps unrelated pairs near zero. Use the
-                // threshold that belongs to the embedder that actually produced
-                // this query, and never compare across vector spaces.
-                val version = embeddedQuery.version
-                val isMiniLm = version == EmbeddingEngine.MINILM_VERSION
-                val threshold = if (isMiniLm) 0.28f else 0.08f
-                val embeddings = dao.getAllEmbeddings()
-                    .filter { it.modelVersion == version }
-                val momentsById = dao.getAllMomentsIncludingUnsent()
-                    .filter { !it.isUnsent }
-                    .associateBy { it.id }
-                val confirmedTags = dao.getAllTags()
+                val terms = SparkText.normalizedTokens(query).toList()
+                if (terms.isEmpty()) return@withContext emptyList<MomentEntity>()
+                val tagsByMoment = dao.getAllTags()
                     .filter { it.userConfirmed }
                     .groupBy { it.momentId }
-                val terms = query.lowercase()
-                    .split(Regex("[^\\p{L}\\p{N}']+"))
-                    .filter { it.length > 2 }
-                    .toSet()
-                embeddings
-                    .mapNotNull { embedding ->
-                        val moment = momentsById[embedding.momentId] ?: return@mapNotNull null
-                        val cosine = VectorMath.cosineSimilarity(
-                            queryVector,
-                            VectorMath.bytesToFloatArray(embedding.vectorBlob)
-                        )
-                        val lexical = if (terms.isEmpty()) 0f else {
-                            val haystack = buildString {
-                                append(moment.bodyText.orEmpty())
-                                append(' ')
-                                append(
-                                    confirmedTags[moment.id].orEmpty()
-                                        .joinToString(" ") { it.tagName }
-                                )
-                            }.lowercase()
-                            terms.count { haystack.contains(it) }.toFloat() / terms.size
+                dao.getAllReadableMoments()
+                    .mapNotNull { moment ->
+                        val sparkNames = tagsByMoment[moment.id].orEmpty()
+                            .map { SparkText.normalize(it.tagName) }
+                        val bodyTokens = SparkText.normalizedTokens(moment.bodyText.orEmpty())
+                        val searchableBody = SparkText.searchForm(moment.bodyText.orEmpty())
+                        var score = 0f
+                        for (term in terms) {
+                            val sparkExact = sparkNames.any { it == term }
+                            val sparkPrefix = sparkNames.any { it.startsWith(term) }
+                            val bodyExact = bodyTokens.contains(term)
+                            val bodyPrefix = bodyTokens.any { it.startsWith(term) }
+                            val bodyContains = searchableBody.contains(SparkText.searchForm(term))
+                            if (!sparkExact && !sparkPrefix && !bodyExact && !bodyPrefix && !bodyContains) {
+                                return@mapNotNull null
+                            }
+                            score += when {
+                                sparkExact -> 4f
+                                sparkPrefix -> 2.5f
+                                bodyExact -> 2f
+                                bodyPrefix -> 1.2f
+                                else -> 0.5f
+                            }
                         }
-                        if (cosine < threshold && lexical < 0.5f) return@mapNotNull null
-                        moment to (cosine * 0.82f + lexical * 0.18f)
+                        moment to score
                     }
-                    .sortedByDescending { it.second }
-                    .take(8)
+                    .sortedWith(
+                        compareByDescending<Pair<MomentEntity, Float>> { it.second }
+                            .thenByDescending { it.first.localDate }
+                    )
+                    .take(10)
                     .map { it.first }
             }
-            _semanticMatches.value = matches
+            _searchMatches.value = matches
         }
-    }
-
-    /** Runs the model once (on IO) and reports which embedder is active. */
-    suspend fun searchEngineStatus(): String = withContext(Dispatchers.IO) {
-        if (EmbeddingEngine.warmUp()) {
-            "MiniLM · all-MiniLM-L6-v2 (on-device)"
-        } else {
-            "Fallback · lightweight hashing (model unavailable)"
-        }
-    }
-
-    fun rebuildSearchIndex() {
-        EmbeddingWorker.enqueue(getApplication(), force = true)
-        _statusMessage.value = "Rebuilding the search index in the background."
     }
 
     fun rollReRead() {        viewModelScope.launch {
@@ -1096,6 +1181,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                         dao.getAllChapters(),
                         dao.getAllEnvelopes(),
                         dao.getAllDayMoods(),
+                        dao.getAllDismissedSuggestions(),
                         password
                     )
                     prefs.markBackupNow()
@@ -1139,9 +1225,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                     bundle.chapters.forEach { dao.upsertChapter(it.chapter.copy(id = 0L)) }
                     bundle.envelopes.forEach { dao.upsertEnvelope(it.envelope.copy(id = 0L)) }
                     bundle.dayMoods.forEach { dao.upsertDayMood(it) }
-                    // Vectors are rebuilt by the worker after the UI is
-                    // interactive instead of delaying the restore.
-                    EmbeddingWorker.enqueue(getApplication())
+                    bundle.dismissedSuggestions.forEach { dao.dismissSuggestion(it) }
                     RestoreReport(restored, bundle.chapters.size, bundle.envelopes.size, skipped)
                 }
             }
@@ -1171,6 +1255,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 dao.deleteAllMoments()
                 dao.deleteAllDayMoods()
+                dao.deleteAllDismissedSuggestions()
                 // Sweep anything that was already orphaned, so "delete all"
                 // really leaves no photo or voice note behind.
                 photoManager.allFileNames().forEach { photoManager.deletePhoto(it) }

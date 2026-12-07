@@ -4,14 +4,40 @@
 
 Sonder is built around real human days: a date can hold several Moments, the
 capture sheet takes on the colour of the mood you pick, and heavy days rest in a
-private Rain Room. Everything — search, tags, embeddings, backups — happens on
-the phone.
+private Rain Room. Everything — search, Sparks, backups — happens on the phone.
 
 - **No accounts, no cloud, no analytics, no streaks.**
 - ISO dates in SQLite (`YYYY-MM-DD`), DD-MM-YYYY everywhere you see them.
-- Release APK ≈36 MB: bundled quantized MiniLM + ONNX Runtime + SQLCipher.
+- Release APK ≈6 MB: Compose + SQLCipher, no model files.
 
-## What is in v2.2.0
+## What is in v2.3.0
+
+- **Sparks, not a tagging system.** One string is one Spark ("Arshi", "the
+  terrace", "chai") and can belong to many Moments. A badge (Spark, Person,
+  Place, Thing) is editable and never splits a thread.
+- **Editable everywhere.** Rename a Spark across every Moment, change its
+  badge, remove it from one Moment, or merge two Sparks. Renaming onto an
+  existing Spark merges them instead of creating a duplicate.
+- **Selection-to-Spark.** Select any word while writing and tap
+  “＋ Make ‘X’ a Spark”. No custom toolbar, no hidden gesture.
+- **“We noticed” is recurrence, not guesswork.** A word is only suggested after
+  it appears in two separate saved Moments, and words that fill most of the
+  vault are ignored. Keep one and it becomes a Spark on every Moment that
+  carries it; dismiss one and it never comes back. Dismissals are backed up.
+- **Ordinary search is back.** Search your body text and confirmed Sparks
+  lexically: case- and accent-insensitive, every word must match, and Spark
+  matches rank above passing mentions.
+- **Photos open full-screen.** Tap any thumbnail to view it edge-to-edge, swipe
+  between a Moment’s photos, double-tap to zoom, and read its caption.
+- **Clearer mood choice.** The selected pill has a stronger fill, border and
+  bold label; the sheet states “You chose: …”; the ambient wash is deeper; and
+  primary buttons keep full contrast. The app never infers or announces a mood
+  you did not choose.
+- **Leaner by 30 MB.** MiniLM, ONNX Runtime, the embedding table and worker,
+  tone routing and `ml_suggested_weather` writes are gone. The APK drops from
+  ≈36 MB to ≈6 MB.
+
+## What was in v2.2.0
 
 - **Multiple Moments per day** with an in-place `MIGRATION_1_2` from the v1 vault.
 - **Discrete “4 + Blend” mood bar** — Bright, Warm, Ordinary, Heavy, or a compact
@@ -30,13 +56,14 @@ the phone.
   names and included in encrypted backups.
 - **Fast start and save**: the one-time database upgrade/encryption runs behind
   a short splash off the UI thread, and the capture sheet closes as soon as the
-  words are stored; MiniLM indexing happens afterwards in the background. Search
-  waits for a pause in typing, derived vault state is built off the main thread,
-  and the ambient glow is composited on the GPU instead of redrawn every frame.
+  words are stored. Search waits for a short pause in typing, derived vault
+  state is built off the main thread, and the ambient glow is composited on the
+  GPU instead of redrawn every frame.
 - **Chapters**: title, accent, solid/dashed/dotted underline, planned end date,
   quiet 7-day check-in, optional cover photo, and a shareable recap card.
-- **Editable people & tags**: rename globally, merge duplicates, confirm or
-  dismiss “We noticed…” suggestions, and autocomplete from your own vocabulary.
+- **Editable Sparks**: rename globally, merge duplicates, change badges,
+  autocomplete from your own vocabulary, and keep or permanently dismiss
+  recurring “We noticed” words.
 - **Rain Room + Unsent drawer**, isolated from counts/search, with an optional
   separate vault PIN, biometrics, and `FLAG_SECURE` on sanctuary screens.
 - **“Open When” envelopes**: seal a Moment until a future date; a notification
@@ -44,11 +71,9 @@ the phone.
 - **5-day Welcome Back** banner and **Re-read Roulette** (gated at 50 Moments).
 - **Guardrailed insights**: at least 8 matching Moments and ≥15 % lift over your
   own sunlit baseline. An “Early pattern” badge shows under 30 Moments.
-- **Semantic search** runs the bundled quantized **all-MiniLM-L6-v2** through
-  ONNX Runtime on the phone (384-d, mean-pooled, L2-normalised), blended with a
-  small keyword score and tuned per embedder. A deterministic hashing embedder
-  remains as a fallback if a device cannot run the model. Settings shows which
-  engine is active and can rebuild the index.
+- **Lexical search** runs over body text and confirmed Sparks on the phone:
+  case- and accent-insensitive, all query words required, with Spark matches
+  ranked above body mentions. No model, no index rebuild, no network.
 - **Database encryption at rest** via **SQLCipher**, with the passphrase wrapped
   by an Android Keystore AES-GCM key. Existing plaintext `sonder.db` files are
   copied into an encrypted database and verified row-for-row before swapping.
@@ -56,8 +81,9 @@ the phone.
 - **Navigation Compose** now drives the five destinations.
 - **Room `MigrationTestHelper`** test proves a v1 vault survives `MIGRATION_1_2`.
 - **Backups**: CSV export plus an AES-256-GCM `.sonder` archive (PBKDF2-HMAC-
-  SHA256, 120k iterations) that round-trips text, audio, photos, chapters and
-  envelopes. Embeddings are omitted and regenerated on restore.
+  SHA256, 120k iterations) that round-trips text, audio, photos, chapters,
+  envelopes, day moods and dismissed suggestions. Unconfirmed observations are
+  never exported and older backups restore without them.
 - **App lock** re-locks after 20 seconds in the background, and leaving the
   Rain Room locks its separate PIN.
 - **Privacy**: `allowBackup=false`, cloud/device-transfer rules block the vault,
@@ -68,7 +94,7 @@ the phone.
 1. Push this repository to GitHub (private is fine).
 2. Open the repo → **Actions** → **Build Sonder APK** → **Run workflow**.
 3. Wait for the green check, then open the run and download:
-   - **`sonder-release`** — minified, installable APK ≈36 MB (debug-signed when no
+   - **`sonder-release`** — minified, installable APK ≈6 MB (debug-signed when no
      release keystore secrets are configured).
    - **`sonder-debug`** — larger debug APK with full logging.
 4. Unzip the artifact, copy the `.apk` to your phone, and install it (allow
@@ -77,8 +103,8 @@ the phone.
 ### Publish a real GitHub Release
 
 ```bash
-git tag v2.2.0
-git push origin v2.2.0
+git tag v2.3.0
+git push origin v2.3.0
 ```
 
 The same workflow runs, builds the release APK, and attaches it to a GitHub
@@ -89,12 +115,12 @@ Full walkthrough: [`docs/GITHUB_APK.md`](docs/GITHUB_APK.md).
 
 ## Build locally
 
-Requirements: JDK 21, Android SDK platform 36, build-tools 36. The first build downloads SQLCipher, ONNX Runtime, Glance and Navigation; later builds work offline.
+Requirements: JDK 21, Android SDK platform 36, build-tools 36. The first build downloads SQLCipher, Glance and Navigation; later builds work offline.
 
 ```bash
 ./gradlew testDebugUnitTest
 ./gradlew assembleDebug
-./gradlew assembleRelease      # installable APK (~36 MB)
+./gradlew assembleRelease      # installable APK (~6 MB)
 ./gradlew connectedDebugAndroidTest   # migration test (device/emulator)
 ```
 
@@ -144,8 +170,6 @@ adb install -r app/build/outputs/apk/release/app-release.apk
   add your own keystore secrets before publishing.
 - **`MigrationTestHelper` execution** — the test is written; run it with a
   device attached via `./gradlew connectedDebugAndroidTest`.
-- **Model download size** — the bundled model makes the APK ≈36 MB. If size
-  matters more than offline completeness, switch to Play Asset Delivery.
 - **Keystore reset** makes the encrypted database unrecoverable by design; the
   `.sonder` backup is the portable copy.
 
@@ -159,9 +183,9 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 ```
 app/src/main/java/com/sonder/app
-├── data/local        Room entities, DAO, database, v1→v2 migration
+├── data/local        Room entities, DAO, database, v1→v4 migrations
 ├── data/prefs        DataStore settings (theme, locks, reminder, notices)
-├── ml                Tone router, embedding engine, entity extractor, vectors
+├── spark             Spark text helpers, recurrence, “We noticed” suggester
 ├── reminder          Inexact alarm scheduler + boot/time receivers
 ├── security          PBKDF2 PIN hashing
 ├── ui                Root, Home, Capture, Calendar, Threads, Rain Room,

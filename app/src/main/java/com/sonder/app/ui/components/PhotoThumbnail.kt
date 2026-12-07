@@ -2,6 +2,7 @@ package com.sonder.app.ui.components
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -39,7 +43,8 @@ fun PhotoThumbnail(
     uriString: String? = null,
     fileName: String? = null,
     modifier: Modifier = Modifier,
-    maxDimension: Int = 360
+    maxDimension: Int = 360,
+    onClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val bitmap by produceState<ImageBitmap?>(initialValue = null, uriString, fileName) {
@@ -54,10 +59,12 @@ fun PhotoThumbnail(
         }
     }
     Box(
-        modifier = modifier.background(
-            MaterialTheme.colorScheme.surfaceVariant,
-            RoundedCornerShape(10.dp)
-        )
+        modifier = modifier
+            .background(
+                MaterialTheme.colorScheme.surfaceVariant,
+                RoundedCornerShape(10.dp)
+            )
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
     ) {
         bitmap?.let { image ->
             Image(
@@ -78,15 +85,26 @@ fun MomentPhotoStrip(
     thumbSize: Int = 54
 ) {
     if (photos.isEmpty()) return
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
     Row(modifier = modifier) {
         photos.take(PhotoVaultManager.MAX_PHOTOS_PER_MOMENT).forEachIndexed { index, photo ->
             if (index > 0) Spacer(modifier = Modifier.width(6.dp))
             PhotoThumbnail(
                 fileName = photo.fileName,
                 modifier = Modifier.size(thumbSize.dp),
-                maxDimension = 200
+                maxDimension = 200,
+                onClick = { viewerIndex = index }
             )
         }
+    }
+    viewerIndex?.let { index ->
+        PhotoViewerDialog(
+            photos = photos.map {
+                ViewerPhoto(fileName = it.fileName, caption = it.caption)
+            },
+            initialIndex = index,
+            onDismiss = { viewerIndex = null }
+        )
     }
 }
 
@@ -101,16 +119,18 @@ fun MomentPhotoDetails(
     thumbSize: Int = 52
 ) {
     if (photos.isEmpty()) return
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        photos.take(PhotoVaultManager.MAX_PHOTOS_PER_MOMENT).forEach { photo ->
+        photos.take(PhotoVaultManager.MAX_PHOTOS_PER_MOMENT).forEachIndexed { index, photo ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PhotoThumbnail(
                     fileName = photo.fileName,
                     modifier = Modifier.size(thumbSize.dp),
-                    maxDimension = 220
+                    maxDimension = 220,
+                    onClick = { viewerIndex = index }
                 )
                 val caption = photo.caption.orEmpty().trim()
                 if (caption.isNotEmpty()) {
@@ -124,5 +144,14 @@ fun MomentPhotoDetails(
                 }
             }
         }
+    }
+    viewerIndex?.let { index ->
+        PhotoViewerDialog(
+            photos = photos.map {
+                ViewerPhoto(fileName = it.fileName, caption = it.caption)
+            },
+            initialIndex = index,
+            onDismiss = { viewerIndex = null }
+        )
     }
 }

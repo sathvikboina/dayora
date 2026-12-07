@@ -14,16 +14,17 @@ android {
         applicationId = "com.sonder.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "2.2.0"
+        versionCode = 6
+        versionName = "2.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // ONNX Runtime's x86/x86_64 kernels add ~90 MB and are irrelevant to
-        // the phones Sonder targets. Keep the two ARM ABIs that real devices use.
+        // Phones only. Dropping the emulator ABIs keeps the download lean; the
+        // SQLCipher native library is the largest thing in the APK.
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
+
     }
 
     signingConfigs {
@@ -71,11 +72,6 @@ android {
         compose = true
     }
 
-    androidResources {
-        // ONNX models are memory-mapped by ORT, so keep them uncompressed.
-        noCompress += "onnx"
-    }
-
     sourceSets {
         getByName("androidTest").assets.srcDir("$projectDir/schemas")
     }
@@ -106,12 +102,11 @@ dependencies {
     ksp(libs.androidx.room.compiler)
 
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.biometric)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.androidx.work.runtime.ktx)
 
     implementation(libs.sqlcipher.android)
-    implementation(libs.onnxruntime.android)
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
     implementation(libs.navigation.compose)

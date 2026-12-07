@@ -28,8 +28,8 @@ Open the completed run and scroll to **Artifacts**:
 
 | Artifact | What it is | Use it when |
 | --- | --- | --- |
-| `sonder-release` | Minified release APK ≈36 MB (bundled MiniLM model + SQLCipher). Signed with your release key if secrets exist, otherwise the debug key. | Daily use / sideloading. |
-| `sonder-debug` | Unminified debug APK (≈54 MB) with full logs. | Testing and bug reports. |
+| `sonder-release` | Minified ARM release APK ≈6 MB (Compose + SQLCipher). Signed with your release key if secrets exist, otherwise the debug key. | Daily use / sideloading. |
+| `sonder-debug` | Unminified debug APK with full logs. | Testing and bug reports. |
 
 Download the zip, extract `app-release.apk` (or `app-debug.apk`), send it to your
 phone, and install it. Android will ask you to allow installing unknown apps for
@@ -37,7 +37,7 @@ the file manager or browser you use.
 
 ### Updating an existing install
 
-Version 2.2.0 keeps the same `sonder.db` and the same signing key, so it installs
+Version 2.3.0 keeps the same `sonder.db` (upgraded in place to schema 4) and the same signing key, so it installs
 over 1.0/2.0/2.1 without losing entries. Export a `.sonder` backup first anyway
 (Settings → Backup). The first launch after updating converts a plaintext v1/v2
 database to SQLCipher behind a short splash; give it a few seconds and do not
@@ -46,8 +46,8 @@ force-stop the app during that one-time step.
 ## 4. Publish a versioned GitHub Release
 
 ```bash
-git tag v2.2.0
-git push origin v2.2.0
+git tag v2.3.0
+git push origin v2.3.0
 ```
 
 On a `v*` tag the workflow also creates a GitHub Release and attaches the APK.

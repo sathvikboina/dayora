@@ -8,7 +8,7 @@ import androidx.room.Transaction
 import androidx.room.Update
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.DayMoodEntity
-import com.sonder.app.data.local.entity.MomentEmbeddingEntity
+import com.sonder.app.data.local.entity.DismissedSuggestionEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
@@ -136,38 +136,131 @@ interface MomentDao {
     @Query("SELECT * FROM moment_tag WHERE moment_id = :momentId")
     suspend fun getTagsForMoment(momentId: Long): List<MomentTagEntity>
 
-    @Query("UPDATE moment_tag SET tag_name = :newName, normalized_name = :normalized WHERE normalized_name = :oldNormalized")
-    suspend fun renameTagGlobally(oldNormalized: String, newName: String, normalized: String)
+    @Query(
+        "UPDATE moment_tag SET tag_name = :newName, normalized_name = :normalized, " +
+            "tag_type = :tagType WHERE normalized_name = :oldNormalized"
+    )
+    suspend fun renameTagGlobally(
+        oldNormalized: String,
+        newName: String,
+        normalized: String,
+        tagType: String
+    )
 
-    @Query("UPDATE moment_tag SET normalized_name = :targetNormalized WHERE normalized_name = :sourceNormalized")
-    suspend fun mergeTags(sourceNormalized: String, targetNormalized: String)
+    @Query("UPDATE moment_tag SET tag_type = :tagType WHERE normalized_name = :normalized")
+    suspend fun setTagTypeGlobally(normalized: String, tagType: String)
 
-    @Query("UPDATE moment_tag SET user_confirmed = 1 WHERE id = :tagId")
-    suspend fun confirmTag(tagId: Long)
+    @Query("DELETE FROM moment_tag WHERE moment_id = :momentId AND normalized_name = :normalized")
+    suspend fun deleteTagFromMoment(momentId: Long, normalized: String)
 
-    @Query("UPDATE moment_tag SET user_confirmed = 0 WHERE id = :tagId")
-    suspend fun dismissTag(tagId: Long)
+    @Query("UPDATE moment_tag SET user_confirmed = 1 WHERE normalized_name = :normalized")
+    suspend fun confirmTagName(normalized: String)
 
-    @Query("DELETE FROM moment_tag WHERE id = :tagId")
-    suspend fun deleteTag(tagId: Long)
+    @Query(
+        "UPDATE moment_tag SET tag_name = :name, tag_type = :tagType, source = :source, " +
+            "user_confirmed = :confirmed WHERE moment_id = :momentId AND normalized_name = :normalized"
+    )
+    suspend fun updateTagRow(
+        momentId: Long,
+        normalized: String,
+        name: String,
+        tagType: String,
+        source: String,
+        confirmed: Boolean
+    )
 
+    @Query(
+        "INSERT OR IGNORE INTO moment_tag " +
+            "(moment_id, tag_name, normalized_name, tag_type, source, user_confirmed) " +
+            "VALUES (:momentId, :name, :normalized, :tagType, :source, 1)"
+    )
+    suspend fun addConfirmedTag(
+        momentId: Long,
+        name: String,
+        normalized: String,
+        tagType: String,
+        source: String
+    )
+
+    @Query(
+        "DELETE FROM moment_tag WHERE normalized_name = :sourceNormalized " +
+            "AND moment_id IN (SELECT moment_id FROM moment_tag WHERE normalized_name = :targetNormalized)"
+    )
+    suspend fun deleteConflictingTags(sourceNormalized: String, targetNormalized: String)
+
+    @Transaction
+    suspend fun mergeTags(
+        sourceNormalized: String,
+        targetNormalized: String,
+        targetName: String,
+        targetType: String
+    ) {
+        deleteConflictingTags(sourceNormalized, targetNormalized)
+        renameTagGlobally(sourceNormalized, targetName, targetNormalized, targetType)
+        clearDismissed(sourceNormalized)
+        clearDismissed(targetNormalized)
+    }
+
+    /**
+     * Saves only what the user confirmed. "We noticed" suggestions live outside
+     * `moment_tag`; they become rows only when kept. A diff keeps existing
+     * kinds and confirmations instead of clearing and re-inserting everything.
+     */
     @Transaction
     suspend fun saveMomentWithTags(moment: MomentEntity, tags: List<MomentTagEntity>): Long {
         val momentId = upsertMoment(moment.copy(updatedAt = System.currentTimeMillis()))
-        clearTagsForMoment(momentId)
-        if (tags.isNotEmpty()) {
-            insertTags(tags.map {
-                val clean = it.tagName.trim()
-                it.copy(
-                    id = 0L,
+        val incoming = tags.map {
+            val clean = it.tagName.trim()
+            it.copy(
+                id = 0L,
+                momentId = momentId,
+                tagName = clean,
+                normalizedName = clean.lowercase()
+            )
+        }.filter { it.tagName.isNotBlank() }
+            .distinctBy { it.normalizedName }
+            .associateBy { it.normalizedName }
+        val existing = getTagsForMoment(momentId).associateBy { it.normalizedName }
+
+        existing.keys.filter { it !in incoming.keys }.forEach { normalized ->
+            deleteTagFromMoment(momentId, normalized)
+        }
+        incoming.values.forEach { tag ->
+            val old = existing[tag.normalizedName]
+            if (old == null) {
+                insertTags(listOf(tag))
+            } else {
+                updateTagRow(
                     momentId = momentId,
-                    tagName = clean,
-                    normalizedName = clean.lowercase()
+                    normalized = tag.normalizedName,
+                    name = tag.tagName,
+                    tagType = tag.tagType,
+                    source = old.source,
+                    confirmed = old.userConfirmed || tag.userConfirmed
                 )
-            })
+            }
         }
         return momentId
     }
+
+    // ------------------------------------------------------------------
+    // Dismissed "We noticed" suggestions
+    // ------------------------------------------------------------------
+
+    @Query("SELECT * FROM dismissed_suggestion")
+    fun observeDismissedSuggestions(): Flow<List<DismissedSuggestionEntity>>
+
+    @Query("SELECT * FROM dismissed_suggestion")
+    suspend fun getAllDismissedSuggestions(): List<DismissedSuggestionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun dismissSuggestion(suggestion: DismissedSuggestionEntity)
+
+    @Query("DELETE FROM dismissed_suggestion WHERE normalized_name = :normalized")
+    suspend fun clearDismissed(normalized: String)
+
+    @Query("DELETE FROM dismissed_suggestion")
+    suspend fun deleteAllDismissedSuggestions()
 
     /** Removes text/audio while keeping the date, tags and rain-room mark. */
     @Transaction
@@ -181,21 +274,7 @@ interface MomentDao {
             )
         )
         clearPhotosForMoment(moment.id)
-        deleteEmbedding(moment.id)
     }
-
-    // ------------------------------------------------------------------
-    // Embeddings
-    // ------------------------------------------------------------------
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertEmbedding(embedding: MomentEmbeddingEntity)
-
-    @Query("SELECT * FROM moment_embedding")
-    suspend fun getAllEmbeddings(): List<MomentEmbeddingEntity>
-
-    @Query("DELETE FROM moment_embedding WHERE moment_id = :momentId")
-    suspend fun deleteEmbedding(momentId: Long)
 
     // ------------------------------------------------------------------
     // Chapters

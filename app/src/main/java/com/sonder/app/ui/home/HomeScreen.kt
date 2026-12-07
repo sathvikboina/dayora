@@ -58,7 +58,6 @@ fun HomeScreen(
     firstMomentDate: LocalDate?,
     todayMoments: List<MomentEntity>,
     yesterdayHasMoment: Boolean,
-    allTags: List<MomentTagEntity>,
     photosByMoment: Map<Long, List<MomentPhotoEntity>> = emptyMap(),
     unlockedEnvelopes: List<OpenWhenEnvelopeEntity>,
     chapters: List<ChapterEntity>,
@@ -71,8 +70,6 @@ fun HomeScreen(
     onCapture: () -> Unit,
     onCaptureYesterday: () -> Unit,
     onEditMoment: (MomentEntity) -> Unit,
-    onConfirmTag: (Long) -> Unit,
-    onDismissTag: (Long) -> Unit,
     onOpenRainRoom: () -> Unit,
     onRollReRead: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -81,12 +78,6 @@ fun HomeScreen(
 ) {
     val today = LocalDate.now()
     val todayIso = DateDisplayFormatter.toStorageIso(today)
-    val todayTagIds = todayMoments.map { it.id }.toSet()
-    val unconfirmed = allTags.filter {
-        it.momentId in todayTagIds &&
-            !it.userConfirmed &&
-            it.source == MomentTagEntity.SOURCE_ML_NOTICED
-    }
     val checkInChapter = chapters.firstOrNull { chapter ->
         chapter.endDate == null && chapter.plannedEndDate == null &&
             ChronoUnit.DAYS.between(
@@ -317,29 +308,6 @@ fun HomeScreen(
             if (!yesterdayHasMoment) {
                 TextButton(onClick = onCaptureYesterday, modifier = Modifier.fillMaxWidth()) {
                     Text("Add yesterday instead")
-                }
-            }
-        }
-
-        if (unconfirmed.isNotEmpty()) {
-            item {
-                Text(
-                    "WE NOTICED",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f)
-                )
-            }
-            items(unconfirmed, key = { "tag-${it.id}" }) { tag ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AssistChip(
-                        onClick = { onConfirmTag(tag.id) },
-                        label = { Text("Keep \"${tag.tagName}\"") }
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    TextButton(onClick = { onDismissTag(tag.id) }) { Text("No") }
                 }
             }
         }

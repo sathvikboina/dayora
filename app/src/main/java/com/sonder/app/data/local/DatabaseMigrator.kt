@@ -51,7 +51,7 @@ object DatabaseMigrator {
             TEMP_NAME
         )
             .openHelperFactory(SupportOpenHelperFactory(passphrase))
-            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3)
+            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3, SonderDatabase.MIGRATION_3_4)
             .build()
 
         try {
@@ -77,7 +77,7 @@ object DatabaseMigrator {
             TEMP_NAME
         )
             .openHelperFactory(SupportOpenHelperFactory(passphrase))
-            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3)
+            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3, SonderDatabase.MIGRATION_3_4)
             .build()
         try {
             check.openHelper.readableDatabase.query("SELECT COUNT(*) FROM moment").use { it.moveToFirst() }
@@ -116,7 +116,7 @@ object DatabaseMigrator {
             SonderDatabase::class.java,
             DB_NAME
         )
-            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3)
+            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3, SonderDatabase.MIGRATION_3_4)
             .build()
         try {
             // Opening (rather than querying) is what runs Room's upgrade.
@@ -138,11 +138,24 @@ object DatabaseMigrator {
         }
         // Parents before children so foreign keys stay satisfied.
         val preferred = listOf(
-            "moment", "moment_tag", "moment_photo", "moment_embedding",
-            "chapter", "open_when_envelope", "emergent_day_weather", "day_mood"
+            "moment", "moment_tag", "moment_photo", "chapter",
+            "open_when_envelope", "emergent_day_weather", "day_mood",
+            "dismissed_suggestion"
         )
-        val ordered = preferred.filter { it in tables } +
-            tables.filter { it !in preferred }.sorted()
+        // Only copy tables the current schema actually has. An older vault may
+        // still carry retired tables (for example moment_embedding from v2.x);
+        // the schema upgrade above has already decided what survives.
+        val targetTables = ArrayList<String>()
+        target.query(
+            "SELECT name FROM sqlite_master WHERE type='table' " +
+                "AND name NOT LIKE 'sqlite_%' AND name != 'room_master_table' " +
+                "AND name != 'android_metadata'"
+        ).use { cursor ->
+            while (cursor.moveToNext()) targetTables += cursor.getString(0)
+        }
+        val copyable = tables.filter { it in targetTables }
+        val ordered = preferred.filter { it in copyable } +
+            copyable.filter { it !in preferred }.sorted()
 
         target.execSQL("PRAGMA foreign_keys = OFF")
         target.beginTransaction()

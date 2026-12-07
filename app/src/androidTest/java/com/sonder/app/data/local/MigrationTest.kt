@@ -96,6 +96,70 @@ class MigrationTest {
             }
     }
 
+    @Test
+    fun removesEmbeddingsDedupesSparksAndKeepsDismissals() {
+        helper.createDatabase(DB_NAME, 3).use { db ->
+            db.execSQL(
+                """
+                INSERT INTO moment
+                (id, local_date, timezone_id, is_rain_room, is_unsent, counts_as_good,
+                 body_text, created_at, updated_at)
+                VALUES (7, '2026-11-20', 'Asia/Kolkata', 0, 0, 0,
+                        'Chai with Arshi', 1700000000000, 1700000000000)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO moment_embedding (moment_id, model_version, vector_blob, computed_at)
+                VALUES (7, 'old', X'0000803F', 1700000000000)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO moment_tag
+                (id, moment_id, tag_name, normalized_name, tag_type, source, user_confirmed)
+                VALUES (1, 7, 'Arshi', 'arshi', 'PERSON', 'USER', 1)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO moment_tag
+                (id, moment_id, tag_name, normalized_name, tag_type, source, user_confirmed)
+                VALUES (2, 7, 'arshi', 'arshi', 'SPARK', 'USER', 0)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO moment_tag
+                (id, moment_id, tag_name, normalized_name, tag_type, source, user_confirmed)
+                VALUES (3, 7, 'noticed', 'noticed', 'SPARK', 'ML_NOTICED', 0)
+                """.trimIndent()
+            )
+        }
+
+        helper.runMigrationsAndValidate(DB_NAME, 4, true, SonderDatabase.MIGRATION_3_4)
+            .use { db ->
+                db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='moment_embedding'")
+                    .use { cursor -> assertEquals(0, cursor.count) }
+                db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='dismissed_suggestion'")
+                    .use { cursor -> assertEquals(1, cursor.count) }
+                db.query(
+                    "SELECT tag_name, tag_type, user_confirmed FROM moment_tag " +
+                        "WHERE moment_id = 7"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals(1, cursor.count)
+                    assertEquals("Arshi", cursor.getString(0))
+                    assertEquals("PERSON", cursor.getString(1))
+                    assertEquals(1, cursor.getInt(2))
+                }
+                db.execSQL(
+                    "INSERT INTO dismissed_suggestion (normalized_name, dismissed_at) " +
+                        "VALUES ('lighthouse', 1700000000000)"
+                )
+            }
+    }
+
     private companion object {
         const val DB_NAME = "migration-test.db"
     }

@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,6 +56,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,22 +80,26 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import com.sonder.app.data.local.entity.DayState
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
-import com.sonder.app.ml.EntityExtractor
-import com.sonder.app.ml.LightweightLexiconToneRouter
 import com.sonder.app.mood.Mood
+import com.sonder.app.spark.RecurrenceSuggester
+import com.sonder.app.spark.SparkContext
+import com.sonder.app.spark.SparkText
 import com.sonder.app.util.AudioNoteManager
 import com.sonder.app.util.DateDisplayFormatter
 import com.sonder.app.util.PhotoVaultManager
 import com.sonder.app.ui.components.MoodBar
 import com.sonder.app.ui.components.PhotoThumbnail
+import com.sonder.app.ui.components.PhotoViewerDialog
+import com.sonder.app.ui.components.ViewerPhoto
 import com.sonder.app.ui.components.wash
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -123,10 +130,11 @@ data class CaptureDraft(
     val weatherScore: Float?,
     val countAsGood: Boolean,
     val sparks: Set<String>,
+    /** Kind per normalized Spark string, so a badge you changed is kept. */
+    val sparkKinds: Map<String, String> = emptyMap(),
     val isUnsent: Boolean,
     val audioFileName: String?,
     val audioDurationMs: Long?,
-    val suggestedWeather: Float?,
     val photos: List<PhotoDraft> = emptyList(),
     val sealUntilDate: LocalDate? = null,
     val sealHint: String? = null
@@ -145,6 +153,7 @@ fun CaptureSheet(
     existingSparks: Set<String> = emptySet(),
     existingTags: List<MomentTagEntity> = emptyList(),
     existingPhotos: List<MomentPhotoEntity> = emptyList(),
+    sparkContext: SparkContext = SparkContext(),
     initialMoods: List<Mood> = emptyList(),
     forceRainRoom: Boolean = false,
     forceUnsent: Boolean = false,
@@ -152,18 +161,20 @@ fun CaptureSheet(
     onSwipeHintConsumed: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (CaptureDraft) -> Unit,
+    onDismissNoticed: (String, String) -> Unit = { _, _ -> },
+    onRenameSpark: (String, String, String?) -> Unit = { _, _, _ -> },
     onDelete: ((MomentEntity) -> Unit)? = null,
     onLetGo: ((MomentEntity) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val toneRouter = remember { LightweightLexiconToneRouter() }
     val audio = remember { AudioNoteManager(context) }
     var photoSlots by remember {
         mutableStateOf(existingPhotos.map { PhotoSlot(fileName = it.fileName, caption = it.caption.orEmpty()) })
     }
     var captionTarget by remember { mutableStateOf<Int?>(null) }
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
 
     val audioPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -255,9 +266,18 @@ fun CaptureSheet(
         )
     }
     var userChoseMood by remember { mutableStateOf(initialMoods.isNotEmpty()) }
-    var bodyText by remember { mutableStateOf(existing?.bodyText.orEmpty()) }
+    var bodyField by remember { mutableStateOf(TextFieldValue(existing?.bodyText.orEmpty())) }
+    val bodyText = bodyField.text
     var selectedSparks by remember { mutableStateOf(existingSparks) }
     var sparkQuery by remember { mutableStateOf("") }
+    var sparkKinds by remember {
+        mutableStateOf(
+            sparkContext.kindByNormalized + existingTags.associate {
+                it.normalizedName to it.tagType
+            }
+        )
+    }
+    var editingSpark by remember { mutableStateOf<String?>(null) }
     var countAsGood by remember {
         mutableStateOf(existing?.countsAsGood ?: selectedMoods.contains(Mood.BRIGHT))
     }
@@ -270,7 +290,6 @@ fun CaptureSheet(
     var playing by remember { mutableStateOf(false) }
     var playbackMs by remember { mutableStateOf(0) }
     var playbackDurationMs by remember { mutableStateOf(0) }
-    var suggestedWeather by remember { mutableStateOf<Float?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showLetGoConfirm by remember { mutableStateOf(false) }
     var showSealDialog by remember { mutableStateOf(false) }
@@ -283,16 +302,16 @@ fun CaptureSheet(
         selectedMoods.isEmpty() -> surface
         else -> {
             val mood = selectedMoods.first()
-            lerp(surface, mood.wash(dark), if (mood == Mood.ORDINARY) 0.12f else 0.32f)
+            lerp(surface, mood.wash(dark), if (mood == Mood.ORDINARY) 0.22f else 0.46f)
         }
     }
     val bottomTarget = when {
         selectedMoods.isEmpty() -> surfaceVariant
         selectedMoods.size == 1 -> {
             val mood = selectedMoods.first()
-            lerp(surfaceVariant, mood.wash(dark), if (mood == Mood.ORDINARY) 0.16f else 0.44f)
+            lerp(surfaceVariant, mood.wash(dark), if (mood == Mood.ORDINARY) 0.30f else 0.60f)
         }
-        else -> lerp(surfaceVariant, selectedMoods[1].wash(dark), 0.44f)
+        else -> lerp(surfaceVariant, selectedMoods[1].wash(dark), 0.60f)
     }
     val topColor by animateColorAsState(
         targetValue = topTarget,
@@ -326,12 +345,34 @@ fun CaptureSheet(
         }
     }
 
-    val suggestions = remember(bodyText, selectedSparks, existingTags) {
-        val known = selectedSparks + existingTags.map { it.tagName }
-        EntityExtractor.extract(bodyText, known)
-            .map { it.name }
-            .distinct()
-            .take(3)
+    fun addSpark(raw: String) {
+        val clean = raw.trim()
+        if (clean.isBlank()) return
+        val normalized = SparkText.normalize(clean)
+        if (normalized.isBlank()) return
+        if (selectedSparks.none { SparkText.normalize(it) == normalized }) {
+            selectedSparks = selectedSparks + clean
+        }
+        if (sparkKinds[normalized] == null) {
+            sparkKinds = sparkKinds + (
+                normalized to (sparkContext.kindByNormalized[normalized]
+                    ?: MomentTagEntity.TAG_TYPE_SPARK)
+            )
+        }
+        sparkQuery = ""
+    }
+
+    // Recurrence is computed from saved Moments only; nothing is guessed from
+    // capitalization and no observation is stored before you keep it.
+    val suggestions = remember(bodyText, selectedSparks, sparkContext, existing?.id) {
+        val known = selectedSparks.mapTo(HashSet()) { SparkText.normalize(it) }
+        RecurrenceSuggester().suggest(
+            text = bodyText,
+            corpus = sparkContext.corpus,
+            currentMomentId = existing?.id,
+            known = known,
+            dismissed = sparkContext.dismissed
+        )
     }
 
     fun startRecording() {
@@ -434,12 +475,26 @@ fun CaptureSheet(
                     onToggle = ::toggleMood,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = when {
+                        userChoseMood && selectedMoods.isNotEmpty() ->
+                            "You chose: " + selectedMoods.joinToString(" + ") { it.label }
+                        selectedMoods.isEmpty() ->
+                            "No mood chosen — that is a complete answer."
+                        else ->
+                            "A mood is waiting from this day. Change it or leave it."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = onCanvas.copy(alpha = 0.92f)
+                )
                 if (showSwipeHint) {
                     Spacer(modifier = Modifier.height(5.dp))
                     Text(
                         text = "Tap a mood — tap a second to blend. The last pill is for days words don't fit.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = onCanvas.copy(alpha = 0.55f)
+                        color = onCanvas.copy(alpha = 0.62f)
                     )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
@@ -447,28 +502,38 @@ fun CaptureSheet(
 
             // Text body
             OutlinedTextField(
-                value = bodyText,
-                onValueChange = { text ->
-                    bodyText = text
-                    suggestedWeather = toneRouter.suggestDayState(text)?.toWeatherScore()
-                },
+                value = bodyField,
+                onValueChange = { bodyField = it },
                 placeholder = {
                     Text(
                         if (isUnsent) "What you will never send…" else "Let it out, however it comes…",
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                     )
                 },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = surface.copy(alpha = 0.94f),
+                    unfocusedContainerColor = surface.copy(alpha = 0.86f)
+                ),
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 4,
                 maxLines = 12
             )
 
-            if (suggestedWeather != null && selectedMoods.isEmpty()) {
+            // Selecting a word is enough to make it a Spark.
+            val selectedText = bodyField.selection
+                .takeIf { !it.collapsed && it.end <= bodyField.text.length }
+                ?.let { bodyField.text.substring(it.min, it.max).trim() }
+                .orEmpty()
+            if (selectedText.isNotEmpty() && selectedText.length <= 48) {
                 Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Your words carry a tone — choose the mood above only if it fits.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                AssistChip(
+                    onClick = {
+                        addSpark(selectedText)
+                        bodyField = bodyField.copy(
+                            selection = TextRange(bodyField.selection.end)
+                        )
+                    },
+                    label = { Text("＋ Make “$selectedText” a Spark") }
                 )
             }
 
@@ -626,7 +691,8 @@ fun CaptureSheet(
                                     fileName = slot.fileName,
                                     modifier = Modifier
                                         .size(width = 96.dp, height = 84.dp),
-                                    maxDimension = 320
+                                    maxDimension = 320,
+                                    onClick = { viewerIndex = index }
                                 )
                                 IconButton(
                                     onClick = {
@@ -665,24 +731,42 @@ fun CaptureSheet(
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
             )
             Spacer(modifier = Modifier.height(6.dp))
-            val chips = (defaultSparks + existingTags.filter { it.tagType == MomentTagEntity.TAG_TYPE_SPARK }
-                .map { it.tagName }).distinct()
+            val chips = (defaultSparks + existingTags.map { it.tagName }).distinct()
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 chips.forEach { spark ->
-                    val selected = spark in selectedSparks
+                    val selected = selectedSparks.any {
+                        SparkText.normalize(it) == SparkText.normalize(spark)
+                    }
+                    val kind = sparkKinds[SparkText.normalize(spark)]
+                        ?: MomentTagEntity.TAG_TYPE_SPARK
                     FilterChip(
                         selected = selected,
                         onClick = {
-                            selectedSparks = if (selected) selectedSparks - spark
-                            else selectedSparks + spark
+                            if (selected) {
+                                editingSpark = selectedSparks.firstOrNull {
+                                    SparkText.normalize(it) == SparkText.normalize(spark)
+                                } ?: spark
+                            } else {
+                                addSpark(spark)
+                            }
                         },
-                        label = { Text(spark) }
+                        label = {
+                            Text(
+                                if (kind == MomentTagEntity.TAG_TYPE_SPARK) spark
+                                else "$spark · ${MomentTagEntity.kindLabel(kind)}"
+                            )
+                        }
                     )
                 }
             }
+            Text(
+                text = "Tap a chosen Spark to rename it, change its badge, or remove it here.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
@@ -709,10 +793,7 @@ fun CaptureSheet(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     autocomplete.forEach { suggestion ->
                         AssistChip(
-                            onClick = {
-                                selectedSparks = selectedSparks + suggestion
-                                sparkQuery = ""
-                            },
+                            onClick = { addSpark(suggestion) },
                             label = { Text(suggestion) }
                         )
                     }
@@ -720,10 +801,7 @@ fun CaptureSheet(
             } else if (sparkQuery.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 AssistChip(
-                    onClick = {
-                        selectedSparks = selectedSparks + sparkQuery.trim()
-                        sparkQuery = ""
-                    },
+                    onClick = { addSpark(sparkQuery) },
                     label = { Text("Add “${sparkQuery.trim()}”") }
                 )
             }
@@ -731,16 +809,34 @@ fun CaptureSheet(
             if (suggestions.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "WE NOTICED",
+                    text = "WE NOTICED · THIS KEEPS COMING BACK",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    suggestions.forEach { tag ->
+                    suggestions.forEach { suggestion ->
                         AssistChip(
-                            onClick = { selectedSparks = selectedSparks + tag },
-                            label = { Text(tag) }
+                            onClick = { addSpark(suggestion.text) },
+                            label = {
+                                Text(
+                                    "${suggestion.text} · ${suggestion.momentCount} moments"
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "Never suggest ${suggestion.text}",
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clickable {
+                                            onDismissNoticed(
+                                                suggestion.normalized,
+                                                suggestion.text
+                                            )
+                                        }
+                                )
+                            }
                         )
                     }
                 }
@@ -799,18 +895,25 @@ fun CaptureSheet(
                                 weatherScore = weatherScore,
                                 countAsGood = countAsGood && !isUnsent,
                                 sparks = selectedSparks,
+                                sparkKinds = sparkKinds,
                                 isUnsent = isUnsent,
                                 audioFileName = audioFileName,
                                 audioDurationMs = audioDurationMs,
-                                suggestedWeather = suggestedWeather,
                                 photos = photoSlots.map {
                                     PhotoDraft(it.fileName, it.uriString, it.caption)
                                 }
                             )
                         )
-                    }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
-                    Text(if (existing != null) "Update" else "Save")
+                    Text(
+                        if (existing != null) "Update" else "Save",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -873,10 +976,10 @@ fun CaptureSheet(
                         weatherScore = weatherScore,
                         countAsGood = false,
                         sparks = selectedSparks,
+                        sparkKinds = sparkKinds,
                         isUnsent = false,
                         audioFileName = audioFileName,
                         audioDurationMs = audioDurationMs,
-                        suggestedWeather = suggestedWeather,
                         photos = photoSlots.map {
                             PhotoDraft(it.fileName, it.uriString, it.caption)
                         },
@@ -902,6 +1005,109 @@ fun CaptureSheet(
             )
         }
     }
+
+    viewerIndex?.let { index ->
+        if (photoSlots.isNotEmpty()) {
+            PhotoViewerDialog(
+                photos = photoSlots.map {
+                    ViewerPhoto(
+                        uriString = it.uriString,
+                        fileName = it.fileName,
+                        caption = it.caption
+                    )
+                },
+                initialIndex = index,
+                onDismiss = { viewerIndex = null }
+            )
+        }
+    }
+
+    editingSpark?.let { spark ->
+        val oldNormalized = SparkText.normalize(spark)
+        SparkEditDialog(
+            initialName = spark,
+            initialKind = sparkKinds[oldNormalized] ?: MomentTagEntity.TAG_TYPE_SPARK,
+            onDismiss = { editingSpark = null },
+            onRemove = {
+                selectedSparks = selectedSparks.filterTo(HashSet()) {
+                    SparkText.normalize(it) != oldNormalized
+                }
+                sparkKinds = sparkKinds - oldNormalized
+                editingSpark = null
+            },
+            onSave = { newName, kind ->
+                val clean = newName.trim().ifBlank { spark }
+                val newNormalized = SparkText.normalize(clean)
+                if (newNormalized != oldNormalized) {
+                    onRenameSpark(oldNormalized, clean, kind)
+                }
+                selectedSparks = selectedSparks.map {
+                    if (SparkText.normalize(it) == oldNormalized) clean else it
+                }.distinctBy { SparkText.normalize(it) }.toSet()
+                sparkKinds = sparkKinds - oldNormalized + (newNormalized to kind)
+                editingSpark = null
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SparkEditDialog(
+    initialName: String,
+    initialKind: String,
+    onDismiss: () -> Unit,
+    onRemove: () -> Unit,
+    onSave: (String, String) -> Unit
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var kind by remember { mutableStateOf(initialKind) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("This Spark") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(40) },
+                    label = { Text("Name") },
+                    singleLine = true
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    "What is it?",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MomentTagEntity.kinds.forEach { option ->
+                        FilterChip(
+                            selected = kind == option,
+                            onClick = { kind = option },
+                            label = { Text(MomentTagEntity.kindLabel(option)) }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    "The badge is just a label. One Spark is one thread, even if you change it.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                TextButton(onClick = onRemove) {
+                    Text("Remove from this moment", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(name, kind) }) { Text("Keep") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -1061,9 +1267,4 @@ private val defaultSparks = listOf(
     "Just Felt Good"
 )
 
-private fun DayState.toWeatherScore(): Float = when (this) {
-    DayState.BRIGHT -> 0.85f
-    DayState.WARM -> 0.50f
-    DayState.ORDINARY -> 0.0f
-    DayState.HEAVY -> -0.80f
-}
+

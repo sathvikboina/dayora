@@ -288,7 +288,6 @@ private fun MainVault(
                         firstMomentDate = state.firstMomentDate,
                         todayMoments = state.todayMoments,
                         yesterdayHasMoment = state.yesterdayHasMoment,
-                        allTags = state.allTags,
                         photosByMoment = state.photosByMoment,
                         unlockedEnvelopes = state.unlockedEnvelopes,
                         chapters = state.chapters,
@@ -312,8 +311,6 @@ private fun MainVault(
                                 existing = moment
                             ) { captureRequest = it }
                         },
-                        onConfirmTag = viewModel::confirmTag,
-                        onDismissTag = viewModel::dismissTag,
                         onOpenRainRoom = { go(Screen.RAIN_ROOM) },
                         onRollReRead = viewModel::rollReRead,
                         onOpenSettings = { go(Screen.SETTINGS) },
@@ -373,12 +370,16 @@ private fun MainVault(
 
                     Screen.THREADS -> ThreadsScreen(
                         threads = state.threads,
+                        noticedThreads = state.noticedThreads,
                         allMoments = state.allMoments,
                         initialFilterNormalized = null,
-                        semanticMatches = state.semanticMatches,
-                        onSearchSemantic = viewModel::searchSemantic,
-                        onRenameTagGlobally = viewModel::renameTagGlobally,
-                        onMergeTag = viewModel::mergeTag,
+                        searchMatches = state.searchMatches,
+                        onSearch = viewModel::searchLexical,
+                        onRenameSpark = viewModel::renameSpark,
+                        onMergeSpark = viewModel::mergeSpark,
+                        onSetSparkKind = viewModel::setSparkKind,
+                        onConfirmNoticed = viewModel::confirmNoticed,
+                        onDismissNoticed = viewModel::dismissNoticed,
                         onOpenMoment = { moment ->
                             openCapture(
                                 viewModel,
@@ -445,8 +446,6 @@ private fun MainVault(
                         onExportBackup = viewModel::exportEncrypted,
                         onRestore = viewModel::restoreEncrypted,
                         onDeleteAll = viewModel::deleteAllData,
-                        onRebuildIndex = viewModel::rebuildSearchIndex,
-                        onLoadEngineStatus = viewModel::searchEngineStatus,
                         onNotify = { message ->
                             scope.launch { snackbar.showSnackbar(message) }
                         }
@@ -476,6 +475,7 @@ private fun MainVault(
             existingSparks = existingSparks,
             existingTags = existingTags,
             existingPhotos = existingPhotos,
+            sparkContext = state.sparkContext,
             initialMoods = state.dayMoods[DateDisplayFormatter.toStorageIso(request.date)].orEmpty(),
             forceRainRoom = request.forceRainRoom,
             forceUnsent = request.forceUnsent,
@@ -489,6 +489,8 @@ private fun MainVault(
                 captureRequest = null
                 viewModel.saveMoment(draft)
             },
+            onDismissNoticed = viewModel::dismissNoticed,
+            onRenameSpark = viewModel::renameSpark,
             onDelete = viewModel::deleteMoment,
             onLetGo = viewModel::letGo
         )

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.DayMoodEntity
+import com.sonder.app.data.local.entity.DismissedSuggestionEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
@@ -40,20 +41,23 @@ data class RestoreBundle(
     val moments: List<ImportedMoment>,
     val chapters: List<ImportedChapter>,
     val envelopes: List<ImportedEnvelope>,
-    val dayMoods: List<DayMoodEntity> = emptyList()
+    val dayMoods: List<DayMoodEntity> = emptyList(),
+    val dismissedSuggestions: List<DismissedSuggestionEntity> = emptyList()
 )
 
 /**
  * Export/import for the v2 vault.
  *
  * The encrypted `.sonder` archive is a single AES-256-GCM blob whose plaintext
- * JSON holds moments, tags, chapters and envelopes, with audio clips embedded
- * as base64. Embeddings are intentionally omitted; they are regenerated
- * silently after restore. A v1 backup file can still be restored.
+ * JSON holds moments, confirmed Sparks, chapters, envelopes, day moods and
+ * dismissed "We noticed" suggestions, with audio clips and photos embedded as
+ * base64. Unconfirmed observations are never exported and older backups that
+ * contain them are restored without them. A v1 backup file can still be
+ * restored.
  */
 object BackupManager {
 
-    private const val SCHEMA_VERSION = 3
+    private const val SCHEMA_VERSION = 4
     private const val ITERATIONS = 120_000
     private const val KEY_BITS = 256
     private const val GCM_TAG_BITS = 128
@@ -99,6 +103,7 @@ object BackupManager {
         chapters: List<ChapterEntity>,
         envelopes: List<OpenWhenEnvelopeEntity>,
         dayMoods: List<DayMoodEntity>,
+        dismissedSuggestions: List<DismissedSuggestionEntity>,
         password: String
     ) {
         val tagsByMoment = tags.groupBy { it.momentId }
@@ -122,9 +127,9 @@ object BackupManager {
                         put("updated_at", m.updatedAt)
                         audioBase64(context, m.audioFileName)?.let { put("audio_base64", it) }
                         put("tags", JSONArray().apply {
-                            tagsByMoment[m.id].orEmpty().forEach { tag ->
-                                put(tagJson(tag))
-                            }
+                            tagsByMoment[m.id].orEmpty()
+                                .filter { it.userConfirmed }
+                                .forEach { tag -> put(tagJson(tag)) }
                         })
                         put("photos", JSONArray().apply {
                             photosByMoment[m.id].orEmpty().forEach { photo ->
@@ -169,6 +174,14 @@ object BackupManager {
                             put("moods", JSONArray(moods))
                         })
                     }
+                }
+            })
+            put("dismissed_suggestions", JSONArray().apply {
+                dismissedSuggestions.forEach { suggestion ->
+                    put(JSONObject().apply {
+                        put("normalized_name", suggestion.normalizedName)
+                        put("dismissed_at", suggestion.dismissedAt)
+                    })
                 }
             })
             put("envelopes", JSONArray().apply {
@@ -231,7 +244,10 @@ object BackupManager {
             for (t in 0 until tagArray.length()) {
                 val tagJson = tagArray.getJSONObject(t)
                 val name = tagJson.optString("tag_name").ifBlank { tagJson.optString("tag") }
-                if (name.isNotBlank()) {
+                // Observations are derived again on this device; only what the
+                // user confirmed is a real Spark.
+                val confirmed = tagJson.optBoolean("user_confirmed", true)
+                if (name.isNotBlank() && confirmed) {
                     tags += MomentTagEntity(
                         momentId = 0L,
                         tagName = name.trim(),
@@ -322,7 +338,26 @@ object BackupManager {
             }
         }
 
-        return RestoreBundle(moments, chapters, envelopes, dayMoods)
+        val dismissedSuggestions = ArrayList<DismissedSuggestionEntity>()
+        val dismissedArray = root.optJSONArray("dismissed_suggestions") ?: JSONArray()
+        for (i in 0 until dismissedArray.length()) {
+            val json = dismissedArray.getJSONObject(i)
+            val normalized = json.optString("normalized_name")
+                .takeIf { it.isNotBlank() && it != "null" }
+                ?: continue
+            dismissedSuggestions += DismissedSuggestionEntity(
+                normalizedName = normalized,
+                dismissedAt = json.optLong("dismissed_at", System.currentTimeMillis())
+            )
+        }
+
+        return RestoreBundle(
+            moments = moments,
+            chapters = chapters,
+            envelopes = envelopes,
+            dayMoods = dayMoods,
+            dismissedSuggestions = dismissedSuggestions
+        )
     }
 
     // ------------------------------------------------------------------

@@ -59,8 +59,6 @@ fun SettingsScreen(
     onExportBackup: (Uri, String) -> Unit,
     onRestore: (Uri, String) -> Unit,
     onDeleteAll: () -> Unit,
-    onRebuildIndex: () -> Unit,
-    onLoadEngineStatus: suspend () -> String,
     onNotify: (String) -> Unit
 ) {
     var showPinDialog by remember { mutableStateOf(false) }
@@ -205,27 +203,6 @@ fun SettingsScreen(
                 TextButton(onClick = onOpenBatterySettings) {
                     Text("Allow reminders through battery optimisation")
                 }
-            }
-        }
-
-        item { Section("SEARCH") }
-        item {
-            var engineLabel by remember { mutableStateOf("Checking…") }
-            LaunchedEffect(Unit) { engineLabel = onLoadEngineStatus() }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "On-device engine: $engineLabel",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
-                )
-                TextButton(onClick = onRebuildIndex) {
-                    Text("Rebuild search index")
-                }
-                Text(
-                    "Vectors are rebuilt in the background after a model change or restore.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                )
             }
         }
 

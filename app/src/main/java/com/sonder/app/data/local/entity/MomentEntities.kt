@@ -76,7 +76,10 @@ data class MomentEntity(
     ],
     indices = [
         Index(value = ["moment_id"]),
-        Index(value = ["normalized_name", "tag_type"])
+        Index(value = ["normalized_name", "tag_type"]),
+        // One row per Spark per Moment. A Spark is identified by its string;
+        // the kind is an attribute, never a second thread.
+        Index(value = ["moment_id", "normalized_name"], unique = true)
     ]
 )
 data class MomentTagEntity(
@@ -109,8 +112,37 @@ data class MomentTagEntity(
 
         const val SOURCE_USER = "USER"
         const val SOURCE_ML_NOTICED = "ML_NOTICED"
+
+        val kinds: List<String> = listOf(
+            TAG_TYPE_SPARK,
+            TAG_TYPE_PERSON,
+            TAG_TYPE_PLACE,
+            TAG_TYPE_THING
+        )
+
+        fun kindLabel(type: String): String = when (type) {
+            TAG_TYPE_PERSON -> "Person"
+            TAG_TYPE_PLACE -> "Place"
+            TAG_TYPE_THING -> "Thing"
+            else -> "Spark"
+        }
     }
 }
+
+/**
+ * A suggestion the user asked never to see again. Suggestions are not written
+ * into `moment_tag` until confirmed, so this tiny table is the only memory the
+ * "We noticed" shelf keeps.
+ */
+@Entity(tableName = "dismissed_suggestion")
+data class DismissedSuggestionEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "normalized_name")
+    val normalizedName: String,
+
+    @ColumnInfo(name = "dismissed_at")
+    val dismissedAt: Long = System.currentTimeMillis()
+)
 
 /**
  * A life stretch ("End-Sem Exams", "Goa Trip"). `pattern_style` is the
@@ -188,52 +220,6 @@ data class OpenWhenEnvelopeEntity(
     @ColumnInfo(name = "created_at")
     val createdAt: Long = System.currentTimeMillis()
 )
-
-/**
- * 384-dimensional on-device embedding. v2 still uses the deterministic hash
- * embedder as the default (no model asset is bundled); the model_version column
- * lets a future MiniLM INT8 pack coexist and regenerate vectors.
- */
-@Entity(
-    tableName = "moment_embedding",
-    foreignKeys = [
-        ForeignKey(
-            entity = MomentEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["moment_id"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ]
-)
-data class MomentEmbeddingEntity(
-    @PrimaryKey
-    @ColumnInfo(name = "moment_id")
-    val momentId: Long,
-
-    @ColumnInfo(name = "model_version")
-    val modelVersion: String,
-
-    @ColumnInfo(name = "vector_blob", typeAffinity = ColumnInfo.BLOB)
-    val vectorBlob: ByteArray,
-
-    @ColumnInfo(name = "computed_at")
-    val computedAt: Long = System.currentTimeMillis()
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is MomentEmbeddingEntity) return false
-        return momentId == other.momentId &&
-            modelVersion == other.modelVersion &&
-            vectorBlob.contentEquals(other.vectorBlob)
-    }
-
-    override fun hashCode(): Int {
-        var result = momentId.hashCode()
-        result = 31 * result + modelVersion.hashCode()
-        result = 31 * result + vectorBlob.contentHashCode()
-        return result
-    }
-}
 
 /**
  * Optional photos on a moment. Up to three are allowed per moment (the capture

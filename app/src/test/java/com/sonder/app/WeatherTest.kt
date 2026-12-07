@@ -2,9 +2,7 @@ package com.sonder.app
 
 import com.sonder.app.data.local.entity.EmergentDayWeather
 import com.sonder.app.data.local.entity.MomentEntity
-import com.sonder.app.ml.EntityExtractor
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WeatherTest {
@@ -54,23 +52,5 @@ class WeatherTest {
             null,
             EmergentDayWeather.derive(listOf(moment(-1f, rain = true, unsent = true)))
         )
-    }
-}
-
-class EntityExtractorTest {
-
-    @Test
-    fun findsPeoplePlacesAndThings() {
-        val tags = EntityExtractor.extract("Chai with Arshi at the terrace, then coding")
-        val names = tags.map { it.name }
-        assertTrue(names.any { it == "Arshi" })
-        assertTrue(names.any { it == "Terrace" })
-        assertTrue(names.any { it == "Chai" || it == "Coding" })
-    }
-
-    @Test
-    fun doesNotRepeatTagsAlreadyOnTheMoment() {
-        val tags = EntityExtractor.extract("Chai with Arshi", setOf("arshi"))
-        assertTrue(tags.none { it.name == "Arshi" })
     }
 }

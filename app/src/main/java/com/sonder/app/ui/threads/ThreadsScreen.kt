@@ -3,6 +3,8 @@ package com.sonder.app.ui.threads
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +17,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -30,20 +33,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sonder.app.data.local.entity.EmergentDayWeather
 import com.sonder.app.data.local.entity.MomentEntity
+import com.sonder.app.data.local.entity.MomentTagEntity
 import com.sonder.app.ui.ThreadSummary
 import com.sonder.app.ui.components.DayWeatherMarker
 import com.sonder.app.ui.components.ScreenHeader
 import com.sonder.app.util.DateDisplayFormatter
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ThreadsScreen(
     threads: List<ThreadSummary>,
+    noticedThreads: List<ThreadSummary>,
     allMoments: List<MomentEntity>,
     initialFilterNormalized: String?,
-    semanticMatches: List<MomentEntity>,
-    onSearchSemantic: (String) -> Unit,
-    onRenameTagGlobally: (String, String) -> Unit,
-    onMergeTag: (String, String) -> Unit,
+    searchMatches: List<MomentEntity>,
+    onSearch: (String) -> Unit,
+    onRenameSpark: (String, String, String?) -> Unit,
+    onMergeSpark: (String, String) -> Unit,
+    onSetSparkKind: (String, String) -> Unit,
+    onConfirmNoticed: (ThreadSummary) -> Unit,
+    onDismissNoticed: (ThreadSummary) -> Unit,
     onOpenMoment: (MomentEntity) -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -51,10 +60,12 @@ fun ThreadsScreen(
     var filter by remember(initialFilterNormalized) { mutableStateOf(initialFilterNormalized) }
     var renameTarget by remember { mutableStateOf<ThreadSummary?>(null) }
     var mergeTarget by remember { mutableStateOf<ThreadSummary?>(null) }
+    var kindTarget by remember { mutableStateOf<ThreadSummary?>(null) }
     var expanded by remember { mutableStateOf<String?>(null) }
 
     val momentsById = remember(allMoments) { allMoments.associateBy { it.id } }
     val visible = threads.filter { filter == null || it.normalizedName == filter }
+    val searching = query.isNotBlank()
 
     LazyColumn(
         modifier = Modifier
@@ -76,42 +87,107 @@ fun ThreadsScreen(
                 value = query,
                 onValueChange = {
                     query = it
-                    onSearchSemantic(it)
+                    onSearch(it)
                 },
-                label = { Text("Search meaning, not just words") },
+                label = { Text("Search your moments and Sparks") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
         }
 
-        if (query.isNotBlank() && semanticMatches.isNotEmpty()) {
+        if (searching) {
             item {
                 Text(
-                    "MEANING MATCHES",
+                    if (searchMatches.isEmpty()) "NO MATCHES" else "MATCHES",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f)
                 )
             }
-            items(semanticMatches.size) { index ->
-                val moment = semanticMatches[index]
+            items(searchMatches.size) { index ->
+                val moment = searchMatches[index]
                 MomentCard(
                     moment = moment,
                     onClick = { onOpenMoment(moment) }
                 )
             }
+            if (searchMatches.isEmpty()) {
+                item {
+                    Text(
+                        "Try a word you wrote, or a Spark you kept.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
+                    )
+                }
+            }
         }
 
-        if (filter != null) {
+        if (!searching && filter != null) {
             item {
                 AssistChip(onClick = { filter = null }, label = { Text("Show all threads") })
             }
         }
 
-        if (visible.isEmpty() && query.isBlank()) {
+        if (!searching && noticedThreads.isNotEmpty()) {
             item {
                 Text(
-                    "Tags and people appear here once a few moments share them. " +
-                        "You can rename or merge them any time.",
+                    "WE NOTICED · RECURRING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f)
+                )
+            }
+            items(noticedThreads.size) { index ->
+                val thread = noticedThreads[index]
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            thread.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "In ${thread.count} separate moments · not a Spark yet",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(onClick = { onConfirmNoticed(thread) }) {
+                                Text("Keep as a Spark")
+                            }
+                            TextButton(onClick = { onDismissNoticed(thread) }) {
+                                Text("Never suggest")
+                            }
+                            if (thread.momentIds.isNotEmpty()) {
+                                TextButton(onClick = {
+                                    momentsById[thread.momentIds.first()]?.let(onOpenMoment)
+                                }) { Text("See latest") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!searching) {
+            item {
+                Text(
+                    "YOUR SPARKS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f)
+                )
+            }
+        }
+
+        if (visible.isEmpty() && !searching) {
+            item {
+                Text(
+                    "Sparks appear here once you keep them. Select a word while " +
+                        "writing, or keep something we notice recurring.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
                 )
@@ -150,17 +226,13 @@ fun ThreadsScreen(
                             )
                         }
                         Text(
-                            thread.tagType.lowercase().replaceFirstChar { it.uppercase() },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                        )
-                    }
-
-                    if (thread.hasUnconfirmed) {
-                        Text(
-                            "Includes a suggestion you haven't confirmed yet.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            MomentTagEntity.kindLabel(thread.tagType),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                            modifier = Modifier
+                                .clickable { kindTarget = thread }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
                         )
                     }
 
@@ -175,13 +247,14 @@ fun ThreadsScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (thread.momentIds.isNotEmpty()) {
                                 TextButton(onClick = {
                                     momentsById[thread.momentIds.first()]?.let(onOpenMoment)
                                 }) { Text("Open latest") }
                             }
                             TextButton(onClick = { renameTarget = thread }) { Text("Rename") }
+                            TextButton(onClick = { kindTarget = thread }) { Text("Badge") }
                             TextButton(onClick = { mergeTarget = thread }) { Text("Merge") }
                         }
                     }
@@ -198,7 +271,7 @@ fun ThreadsScreen(
             onDismiss = { renameTarget = null },
             onRename = { newName ->
                 renameTarget = null
-                onRenameTagGlobally(thread.normalizedName, newName)
+                onRenameSpark(thread.normalizedName, newName, thread.tagType)
             }
         )
     }
@@ -210,7 +283,18 @@ fun ThreadsScreen(
             onDismiss = { mergeTarget = null },
             onMerge = { target ->
                 mergeTarget = null
-                onMergeTag(thread.normalizedName, target.normalizedName)
+                onMergeSpark(thread.normalizedName, target.normalizedName)
+            }
+        )
+    }
+
+    kindTarget?.let { thread ->
+        KindDialog(
+            thread = thread,
+            onDismiss = { kindTarget = null },
+            onPick = { kind ->
+                kindTarget = null
+                onSetSparkKind(thread.normalizedName, kind)
             }
         )
     }
@@ -254,12 +338,21 @@ private fun RenameDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rename \"${thread.name}\"") },
         text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("New name") },
-                singleLine = true
-            )
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("New name") },
+                    singleLine = true
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "This changes the Spark in every moment it appears in. " +
+                        "Renaming onto an existing Spark merges the two.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                )
+            }
         },
         confirmButton = {
             TextButton(
@@ -267,6 +360,40 @@ private fun RenameDialog(
             ) { Text("Rename everywhere") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KindDialog(
+    thread: ThreadSummary,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("What is \"${thread.name}\"?") },
+        text = {
+            Column {
+                Text(
+                    "The badge is only a label. Changing it never splits the thread.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MomentTagEntity.kinds.forEach { kind ->
+                        FilterChip(
+                            selected = thread.tagType == kind,
+                            onClick = { onPick(kind) },
+                            label = { Text(MomentTagEntity.kindLabel(kind)) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
 }
 
