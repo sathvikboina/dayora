@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -83,10 +84,14 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.sonder.app.data.local.entity.MomentEntity
+import com.sonder.app.chapter.ChapterAnalytics
+import com.sonder.app.data.local.entity.ChapterEntity
+import com.sonder.app.data.local.entity.MomentChapterOverrideEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
 import com.sonder.app.mood.Mood
@@ -136,6 +141,12 @@ data class CaptureDraft(
     val audioFileName: String?,
     val audioDurationMs: Long?,
     val photos: List<PhotoDraft> = emptyList(),
+    /**
+     * Chapters the user kept this Moment in. Null means the sheet had no
+     * Chapter section (for example a sealed envelope), so memberships are left
+     * untouched.
+     */
+    val chapterIds: Set<Long>? = null,
     val sealUntilDate: LocalDate? = null,
     val sealHint: String? = null
 )
@@ -155,6 +166,8 @@ fun CaptureSheet(
     existingPhotos: List<MomentPhotoEntity> = emptyList(),
     sparkContext: SparkContext = SparkContext(),
     initialMoods: List<Mood> = emptyList(),
+    chapters: List<ChapterEntity> = emptyList(),
+    chapterOverrides: List<MomentChapterOverrideEntity> = emptyList(),
     forceRainRoom: Boolean = false,
     forceUnsent: Boolean = false,
     showSwipeHint: Boolean = false,
@@ -266,6 +279,19 @@ fun CaptureSheet(
         )
     }
     var userChoseMood by remember { mutableStateOf(initialMoods.isNotEmpty()) }
+    val isoDate = DateDisplayFormatter.toStorageIso(date)
+    val todayIso = DateDisplayFormatter.toStorageIso(LocalDate.now())
+    val initialChapterIds = remember(existing?.id, chapters, chapterOverrides, isoDate) {
+        val overrides = chapterOverrides
+            .filter { it.momentId == existing?.id }
+            .associate { it.chapterId to it.isIncluded }
+        chapters.filter { chapter ->
+            overrides[chapter.id] ?: ChapterAnalytics.covers(chapter, isoDate, todayIso)
+        }.mapTo(LinkedHashSet()) { it.id }
+    }
+    var selectedChapterIds by remember(existing?.id, chapters, isoDate) {
+        mutableStateOf<Set<Long>>(initialChapterIds)
+    }
     var bodyField by remember { mutableStateOf(TextFieldValue(existing?.bodyText.orEmpty())) }
     val bodyText = bodyField.text
     var selectedSparks by remember { mutableStateOf(existingSparks) }
@@ -495,6 +521,46 @@ fun CaptureSheet(
                         text = "Tap a mood — tap a second to blend. The last pill is for days words don't fit.",
                         style = MaterialTheme.typography.labelSmall,
                         color = onCanvas.copy(alpha = 0.62f)
+                    )
+                }
+                if (chapters.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        "CHAPTERS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = onCanvas.copy(alpha = 0.58f)
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        chapters.forEach { chapter ->
+                            val active = ChapterAnalytics.covers(chapter, isoDate, todayIso)
+                            FilterChip(
+                                selected = chapter.id in selectedChapterIds,
+                                onClick = {
+                                    selectedChapterIds = if (chapter.id in selectedChapterIds) {
+                                        selectedChapterIds - chapter.id
+                                    } else {
+                                        selectedChapterIds + chapter.id
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = if (active) chapter.title else "${chapter.title} · pin",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.widthIn(max = 230.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        "Leave only the Chapters this Moment belongs to.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = onCanvas.copy(alpha = 0.55f)
                     )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
@@ -901,7 +967,8 @@ fun CaptureSheet(
                                 audioDurationMs = audioDurationMs,
                                 photos = photoSlots.map {
                                     PhotoDraft(it.fileName, it.uriString, it.caption)
-                                }
+                                },
+                                chapterIds = if (chapters.isNotEmpty()) selectedChapterIds else null
                             )
                         )
                     },
@@ -1259,6 +1326,7 @@ private fun SealEnvelopeDialog(
 private val defaultSparks = listOf(
     "Friends",
     "Family",
+    "Myself",
     "Peace",
     "Good Food",
     "Small Win",

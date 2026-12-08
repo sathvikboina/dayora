@@ -10,6 +10,7 @@ import com.sonder.app.data.local.dao.MomentDao
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.DismissedSuggestionEntity
+import com.sonder.app.data.local.entity.MomentChapterOverrideEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
@@ -29,9 +30,10 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         ChapterEntity::class,
         OpenWhenEnvelopeEntity::class,
         DayMoodEntity::class,
-        DismissedSuggestionEntity::class
+        DismissedSuggestionEntity::class,
+        MomentChapterOverrideEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class SonderDatabase : RoomDatabase() {
@@ -287,6 +289,34 @@ abstract class SonderDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2.4 makes Chapters interactive: manual Polarity pins live on the
+         * Chapter row, and a Moment can opt into or out of any Chapter without
+         * losing its date-based membership.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `chapter` ADD COLUMN `peak_moment_id` INTEGER")
+                db.execSQL("ALTER TABLE `chapter` ADD COLUMN `pit_moment_id` INTEGER")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `moment_chapter_override` (
+                        `moment_id` INTEGER NOT NULL,
+                        `chapter_id` INTEGER NOT NULL,
+                        `is_included` INTEGER NOT NULL,
+                        PRIMARY KEY(`moment_id`, `chapter_id`),
+                        FOREIGN KEY(`moment_id`) REFERENCES `moment`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`chapter_id`) REFERENCES `chapter`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_moment_chapter_override_chapter_id` " +
+                        "ON `moment_chapter_override` (`chapter_id`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SonderDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: run {
@@ -308,7 +338,7 @@ abstract class SonderDatabase : RoomDatabase() {
                         app,
                         SonderDatabase::class.java,
                         "sonder.db"
-                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     if (encrypted) {
                         builder.openHelperFactory(SupportOpenHelperFactory(passphrase))
                     }

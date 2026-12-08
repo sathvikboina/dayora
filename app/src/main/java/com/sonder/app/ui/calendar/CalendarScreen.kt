@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.EmergentDayWeather
@@ -93,6 +96,7 @@ fun CalendarScreen(
     onDeleteChapter: (ChapterEntity) -> Unit,
     onSetChapterCover: (ChapterEntity, Uri) -> Unit = { _, _ -> },
     onShareChapterRecap: (ChapterEntity) -> Unit = {},
+    onOpenChapter: (Long) -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     var displayMonth by remember { mutableStateOf(YearMonth.from(selectedDate)) }
@@ -171,6 +175,7 @@ fun CalendarScreen(
                                     moods = dayMoods[iso].orEmpty(),
                                     chapters = chapters.filter { it.covers(iso) },
                                     selected = date == selectedDate,
+                                    onOpenChapter = onOpenChapter,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         onSelectDate(date)
@@ -292,6 +297,7 @@ fun CalendarScreen(
                 val chapter = chapters[index]
                 ChapterRow(
                     chapter = chapter,
+                    onOpen = { onOpenChapter(chapter.id) },
                     onClose = { onCloseChapter(chapter) },
                     onDelete = { onDeleteChapter(chapter) },
                     onSetCover = { uri -> onSetChapterCover(chapter, uri) },
@@ -328,6 +334,7 @@ private fun DayCell(
     moods: List<Mood>,
     chapters: List<ChapterEntity>,
     selected: Boolean,
+    onOpenChapter: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -376,13 +383,13 @@ private fun DayCell(
             }
         }
         if (chapters.isNotEmpty()) {
-            ChapterBandRow(chapters = chapters.take(2))
+            ChapterBandRow(chapters = chapters.take(2), onOpenChapter = onOpenChapter)
         }
     }
 }
 
 @Composable
-private fun ChapterBandRow(chapters: List<ChapterEntity>) {
+private fun ChapterBandRow(chapters: List<ChapterEntity>, onOpenChapter: (Long) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -390,7 +397,12 @@ private fun ChapterBandRow(chapters: List<ChapterEntity>) {
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         chapters.forEach { chapter ->
-            Canvas(modifier = Modifier.fillMaxWidth().height(2.dp)) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .clickable { onOpenChapter(chapter.id) }
+            ) {
                 val effect = when (chapter.patternStyle) {
                     ChapterEntity.PATTERN_DASHED -> PathEffect.dashPathEffect(
                         floatArrayOf(6f, 4f)
@@ -413,9 +425,11 @@ private fun ChapterBandRow(chapters: List<ChapterEntity>) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChapterRow(
     chapter: ChapterEntity,
+    onOpen: () -> Unit,
     onClose: () -> Unit,
     onDelete: () -> Unit,
     onSetCover: (Uri) -> Unit,
@@ -426,6 +440,9 @@ private fun ChapterRow(
     ) { uri -> if (uri != null) onSetCover(uri) }
 
     Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
@@ -444,18 +461,23 @@ private fun ChapterRow(
                 )
                 Spacer(modifier = Modifier.size(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(chapter.title, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        chapter.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         "${DateDisplayFormatter.isoToDisplayString(chapter.startDate)} → " +
                             (chapter.endDate?.let { DateDisplayFormatter.isoToDisplayString(it) } ?: "ongoing"),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (chapter.endDate == null) {
-                    TextButton(onClick = onClose) { Text("End") }
-                }
-                TextButton(onClick = onDelete) { Text("Delete") }
+                Spacer(modifier = Modifier.size(6.dp))
+                TextButton(onClick = onOpen) { Text("Open", maxLines = 1) }
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -467,13 +489,24 @@ private fun ChapterRow(
                     maxDimension = 160
                 )
                 Spacer(modifier = Modifier.size(8.dp))
-                TextButton(onClick = {
-                    pickCover.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                }) { Text(if (chapter.coverPhotoUri == null) "Add cover" else "Change cover") }
-                Spacer(modifier = Modifier.weight(1f))
-                TextButton(onClick = onShareRecap) { Text("Recap") }
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                ) {
+                    TextButton(onClick = {
+                        pickCover.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }) { Text(if (chapter.coverPhotoUri == null) "Add cover" else "Change cover", maxLines = 1) }
+                    TextButton(onClick = onShareRecap) { Text("Recap", maxLines = 1) }
+                    if (chapter.endDate == null) {
+                        TextButton(onClick = onClose) { Text("End", maxLines = 1) }
+                    }
+                    TextButton(onClick = onDelete) {
+                        Text("Delete", maxLines = 1, color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         }
     }

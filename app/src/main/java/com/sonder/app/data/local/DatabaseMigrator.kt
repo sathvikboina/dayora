@@ -51,7 +51,7 @@ object DatabaseMigrator {
             TEMP_NAME
         )
             .openHelperFactory(SupportOpenHelperFactory(passphrase))
-            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3, SonderDatabase.MIGRATION_3_4)
+            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3, SonderDatabase.MIGRATION_3_4, SonderDatabase.MIGRATION_4_5)
             .build()
 
         try {
@@ -77,7 +77,7 @@ object DatabaseMigrator {
             TEMP_NAME
         )
             .openHelperFactory(SupportOpenHelperFactory(passphrase))
-            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3, SonderDatabase.MIGRATION_3_4)
+            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3, SonderDatabase.MIGRATION_3_4, SonderDatabase.MIGRATION_4_5)
             .build()
         try {
             check.openHelper.readableDatabase.query("SELECT COUNT(*) FROM moment").use { it.moveToFirst() }
@@ -116,7 +116,7 @@ object DatabaseMigrator {
             SonderDatabase::class.java,
             DB_NAME
         )
-            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3, SonderDatabase.MIGRATION_3_4)
+            .addMigrations(SonderDatabase.MIGRATION_1_2, SonderDatabase.MIGRATION_2_3, SonderDatabase.MIGRATION_3_4, SonderDatabase.MIGRATION_4_5)
             .build()
         try {
             // Opening (rather than querying) is what runs Room's upgrade.
@@ -140,7 +140,7 @@ object DatabaseMigrator {
         val preferred = listOf(
             "moment", "moment_tag", "moment_photo", "chapter",
             "open_when_envelope", "emergent_day_weather", "day_mood",
-            "dismissed_suggestion"
+            "dismissed_suggestion", "moment_chapter_override"
         )
         // Only copy tables the current schema actually has. An older vault may
         // still carry retired tables (for example moment_embedding from v2.x);

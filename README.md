@@ -10,7 +10,42 @@ private Rain Room. Everything — search, Sparks, backups — happens on the pho
 - ISO dates in SQLite (`YYYY-MM-DD`), DD-MM-YYYY everywhere you see them.
 - Release APK ≈6 MB: Compose + SQLCipher, no model files.
 
-## What is in v2.3.0
+## What is in v2.4.0
+
+- **A Chapter is now a place you can walk through.** Tap any Chapter on Home or
+  Calendar to open a single scrollable view: cover, title, date range, an active
+  badge, and the actions you already had (Edit, Close, Recap, Cover).
+- **Pulse.** An adaptive strip of the Chapter's days: one bar per day up to two
+  weeks, per week up to four months, per month beyond that. Bars take the mood
+  wash of the days they hold, grow with the Moment count, and stay hollow where
+  nothing was written. Tap a segment to narrow the stream; tap it again to clear.
+- **Polarity.** The Chapter's ceiling and floor, side by side. Auto-selection
+  reads the day's mood extremes; pinning a Moment as High, Low, or Anchor always
+  wins. When there is no honest contrast the view shows one full-width Anchor
+  instead of inventing a "worst" Moment. Long-press any Moment in the stream to
+  pin it.
+- **Mind Share.** Confirmed Sparks for this Chapter only, merged with recurring
+  words from its own Moments. Chips carry their Spark kind, weight by how often
+  they return, and — in Chapters longer than three weeks — mark early-only,
+  late-only, or constant threads. Rain Room and Unsent Moments never leak in.
+- **Mood ratio.** A thin segmented bar plus a quiet line such as
+  `19 moments · 11 photos · 3 voice notes · mostly late night`, derived honestly
+  from the Chapter's timestamps.
+- **Stream modes.** `All` is chronological and respects the Pulse and Mind Share
+  lenses. `Artifacts` is a photo grid with the full-screen viewer and inline voice
+  notes. `Private` appears only when the Chapter holds Rain Room or Unsent
+  Moments and stays behind the existing vault PIN with `FLAG_SECURE`.
+- **Chapters follow dates, with exceptions.** A Moment belongs to every Chapter
+  whose range covers its date (an active Chapter stops at today). Capture shows
+  preselected Chapter chips so you can exclude it or pin it into an out-of-range
+  Chapter. Only the exceptions are stored.
+- **Database v5 and backups v5.** Manual polarity pins live on the Chapter row;
+  a new `moment_chapter_override` table stores include/exclude edges. Encrypted
+  backups round-trip both and still restore v1–v4 archives.
+- **`Myself`** joins the default Sparks, and narrow screens no longer push
+  Chapter titles, chips, or action buttons past the right edge.
+
+## What was in v2.3.0
 
 - **Sparks, not a tagging system.** One string is one Spark ("Arshi", "the
   terrace", "chai") and can belong to many Moments. A badge (Spark, Person,
@@ -103,8 +138,8 @@ private Rain Room. Everything — search, Sparks, backups — happens on the pho
 ### Publish a real GitHub Release
 
 ```bash
-git tag v2.3.0
-git push origin v2.3.0
+git tag v2.4.0
+git push origin v2.4.0
 ```
 
 The same workflow runs, builds the release APK, and attaches it to a GitHub

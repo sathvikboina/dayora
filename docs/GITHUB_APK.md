@@ -37,7 +37,7 @@ the file manager or browser you use.
 
 ### Updating an existing install
 
-Version 2.3.0 keeps the same `sonder.db` (upgraded in place to schema 4) and the same signing key, so it installs
+Version 2.4.0 keeps the same `sonder.db` (upgraded in place to schema 5) and the same signing key, so it installs
 over 1.0/2.0/2.1 without losing entries. Export a `.sonder` backup first anyway
 (Settings → Backup). The first launch after updating converts a plaintext v1/v2
 database to SQLCipher behind a short splash; give it a few seconds and do not
@@ -46,8 +46,8 @@ force-stop the app during that one-time step.
 ## 4. Publish a versioned GitHub Release
 
 ```bash
-git tag v2.3.0
-git push origin v2.3.0
+git tag v2.4.0
+git push origin v2.4.0
 ```
 
 On a `v*` tag the workflow also creates a GitHub Release and attaches the APK.

@@ -12,10 +12,13 @@ import com.sonder.app.MainActivity
 import com.sonder.app.R
 import com.sonder.app.SonderApp
 import com.sonder.app.data.local.SonderDatabase
+import com.sonder.app.chapter.ChapterAnalytics
+import com.sonder.app.chapter.ChapterDetailState
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.DismissedSuggestionEntity
 import com.sonder.app.data.local.entity.EmergentDayWeather
+import com.sonder.app.data.local.entity.MomentChapterOverrideEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
@@ -60,7 +63,10 @@ enum class Screen(val route: String, val label: String) {
     CALENDAR("calendar", "Calendar"),
     THREADS("threads", "Threads"),
     RAIN_ROOM("rain_room", "Rain Room"),
-    SETTINGS("settings", "Settings")
+    SETTINGS("settings", "Settings"),
+
+    /** Not a bottom-nav destination; reached from a Chapter card or band. */
+    CHAPTER_DETAIL("chapter_detail", "Chapter")
 }
 
 data class ThreadSummary(
@@ -106,6 +112,8 @@ data class SonderUiState(
     val photosByMoment: Map<Long, List<MomentPhotoEntity>> = emptyMap(),
     val dayMoods: Map<String, List<Mood>> = emptyMap(),
     val chapters: List<ChapterEntity> = emptyList(),
+    val chapterOverrides: List<MomentChapterOverrideEntity> = emptyList(),
+    val chapterDetails: Map<Long, ChapterDetailState> = emptyMap(),
     val envelopes: List<OpenWhenEnvelopeEntity> = emptyList(),
     val unlockedEnvelopes: List<OpenWhenEnvelopeEntity> = emptyList(),
     val threads: List<ThreadSummary> = emptyList(),
@@ -221,6 +229,8 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         val photosByMoment: Map<Long, List<MomentPhotoEntity>>,
         val dayMoods: Map<String, List<Mood>>,
         val chapters: List<ChapterEntity>,
+        val chapterOverrides: List<MomentChapterOverrideEntity>,
+        val chapterDetails: Map<Long, ChapterDetailState>,
         val envelopes: List<OpenWhenEnvelopeEntity>,
         val unlockedEnvelopes: List<OpenWhenEnvelopeEntity>,
         val threads: List<ThreadSummary>,
@@ -243,6 +253,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         dao.observeEnvelopes(),
         dao.observeDayMoods(),
         dao.observeDismissedSuggestions(),
+        dao.observeChapterOverrides(),
         prefs.settings
     ) { values ->
         val goodDays = values[0] as Int
@@ -266,7 +277,9 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         val dayMoodRows = values[10] as List<DayMoodEntity>
         @Suppress("UNCHECKED_CAST")
         val dismissedRows = values[11] as List<DismissedSuggestionEntity>
-        val settings = values[12] as SonderSettings
+        @Suppress("UNCHECKED_CAST")
+        val chapterOverrides = values[12] as List<MomentChapterOverrideEntity>
+        val settings = values[13] as SonderSettings
         val dismissed = dismissedRows.map { it.normalizedName }.toSet()
 
         val todayIso = DateDisplayFormatter.toStorageIso(LocalDate.now())
@@ -292,6 +305,27 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             dismissed = dismissed
         )
 
+        val dayMoodMap = dayMoodRows
+            .associate { it.localDate to Mood.parseCsv(it.moods) }
+            .filterValues { it.isNotEmpty() }
+        val photosByMomentMap = allPhotos.groupBy { it.momentId }
+        // Chapter View blends moods, finds polarity, merges chapter-scoped
+        // Sparks and buckets long spans. Do all of it off the main thread.
+        val chapterDetails = withContext(Dispatchers.Default) {
+            val pool = allMoments + unsentMoments
+            chapters.associate { chapter ->
+                chapter.id to ChapterAnalytics.build(
+                    chapter = chapter,
+                    moments = pool,
+                    overrides = chapterOverrides,
+                    tags = allTags,
+                    photosByMoment = photosByMomentMap,
+                    dayMoods = dayMoodMap,
+                    todayIso = todayIso
+                )
+            }
+        }
+
         VaultContent(
             goodDayCount = goodDays,
             totalMomentCount = totalMoments,
@@ -304,11 +338,11 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             rainRoomMoments = rainMoments,
             unsentMoments = unsentMoments,
             allTags = visibleTags,
-            photosByMoment = allPhotos.groupBy { it.momentId },
-            dayMoods = dayMoodRows
-                .associate { it.localDate to Mood.parseCsv(it.moods) }
-                .filterValues { it.isNotEmpty() },
+            photosByMoment = photosByMomentMap,
+            dayMoods = dayMoodMap,
             chapters = chapters,
+            chapterOverrides = chapterOverrides,
+            chapterDetails = chapterDetails,
             envelopes = envelopes,
             unlockedEnvelopes = envelopes.filter { !it.isOpened && it.unlockDate <= todayIso },
             threads = threads,
@@ -360,6 +394,8 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
             photosByMoment = content.photosByMoment,
             dayMoods = content.dayMoods,
             chapters = content.chapters,
+            chapterOverrides = content.chapterOverrides,
+            chapterDetails = content.chapterDetails,
             envelopes = content.envelopes,
             unlockedEnvelopes = content.unlockedEnvelopes,
             threads = content.threads,
@@ -622,6 +658,27 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         // Observations are never stored. Only Sparks the user kept become rows.
         val momentId = dao.saveMomentWithTags(entity, userTags)
 
+        // Chapter membership is date-based unless the user opted out (or pinned
+        // this Moment into an out-of-range Chapter). Store only the exceptions.
+        draft.chapterIds?.let { chosen ->
+            val todayIso = DateDisplayFormatter.toStorageIso(LocalDate.now())
+            dao.getAllChapters().forEach { chapter ->
+                val default = ChapterAnalytics.covers(chapter, isoDate, todayIso)
+                val desired = chapter.id in chosen
+                if (desired == default) {
+                    dao.deleteChapterOverride(momentId, chapter.id)
+                } else {
+                    dao.upsertChapterOverride(
+                        MomentChapterOverrideEntity(
+                            momentId = momentId,
+                            chapterId = chapter.id,
+                            isIncluded = desired
+                        )
+                    )
+                }
+            }
+        }
+
         // A badge changed in the sheet applies to every moment with that Spark.
         userTags.forEach { tag ->
             val desired = draft.sparkKinds[tag.normalizedName]
@@ -843,6 +900,41 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun updateChapter(chapter: ChapterEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { dao.updateChapter(chapter) }
+            _statusMessage.value = "Chapter updated."
+        }
+    }
+
+    /** Manual Polarity pins. `peak == pit` means a single Anchor card. */
+    fun setChapterPolarity(chapterId: Long, peakMomentId: Long?, pitMomentId: Long?) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.getChapter(chapterId)?.let { chapter ->
+                    dao.updateChapter(
+                        chapter.copy(
+                            peakMomentId = peakMomentId,
+                            pitMomentId = pitMomentId
+                        )
+                    )
+                }
+            }
+            _statusMessage.value = "Chapter polarity pinned."
+        }
+    }
+
+    fun clearChapterPolarity(chapterId: Long) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.getChapter(chapterId)?.let { chapter ->
+                    dao.updateChapter(chapter.copy(peakMomentId = null, pitMomentId = null))
+                }
+            }
+            _statusMessage.value = "Using automatic polarity."
+        }
+    }
+
     fun closeChapter(chapter: ChapterEntity, endDate: LocalDate = LocalDate.now()) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
@@ -892,7 +984,8 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun keepChapterGoing(chapter: ChapterEntity) {        viewModelScope.launch {
+    fun keepChapterGoing(chapter: ChapterEntity) {
+        viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 dao.updateChapter(
                     chapter.copy(lastCheckinDate = DateDisplayFormatter.toStorageIso(LocalDate.now()))
@@ -1182,6 +1275,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                         dao.getAllEnvelopes(),
                         dao.getAllDayMoods(),
                         dao.getAllDismissedSuggestions(),
+                        dao.getAllChapterOverrides(),
                         password
                     )
                     prefs.markBackupNow()
@@ -1201,16 +1295,20 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                     val bundle = BackupManager.restoreEncrypted(getApplication(), uri, password)
                     var restored = 0
                     var skipped = 0
-                    val existingKeys = dao.getAllMomentsIncludingUnsent()
-                        .map { it.localDate to it.createdAt }
-                        .toMutableSet()
+                    val existingByKey = dao.getAllMomentsIncludingUnsent()
+                        .associateBy { it.localDate to it.createdAt }
+                    val existingKeys = existingByKey.keys.toMutableSet()
+                    val momentIdMap = HashMap<Long, Long>()
                     bundle.moments.forEach { item ->
                         val key = item.moment.localDate to item.moment.createdAt
-                        if (key in existingKeys) {
+                        val alreadyThere = existingByKey[key]
+                        if (alreadyThere != null) {
+                            if (item.sourceId != 0L) momentIdMap[item.sourceId] = alreadyThere.id
                             skipped++
                             return@forEach
                         }
                         val momentId = dao.saveMomentWithTags(item.moment.copy(id = 0L), item.tags)
+                        if (item.sourceId != 0L) momentIdMap[item.sourceId] = momentId
                         if (item.photos.isNotEmpty()) {
                             dao.savePhotosForMoment(
                                 momentId,
@@ -1222,7 +1320,47 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                         existingKeys += key
                         restored++
                     }
-                    bundle.chapters.forEach { dao.upsertChapter(it.chapter.copy(id = 0L)) }
+                    val chapterIdMap = HashMap<Long, Long>()
+                    val pendingPolarity = ArrayList<Triple<Long, Long?, Long?>>()
+                    bundle.chapters.forEach { imported ->
+                        val newId = dao.upsertChapter(
+                            imported.chapter.copy(
+                                id = 0L,
+                                peakMomentId = null,
+                                pitMomentId = null
+                            )
+                        )
+                        if (imported.sourceId != 0L) chapterIdMap[imported.sourceId] = newId
+                        if (imported.peakMomentSourceId != null ||
+                            imported.pitMomentSourceId != null
+                        ) {
+                            pendingPolarity += Triple(
+                                newId,
+                                imported.peakMomentSourceId,
+                                imported.pitMomentSourceId
+                            )
+                        }
+                    }
+                    pendingPolarity.forEach { (chapterId, peakSource, pitSource) ->
+                        val peak = peakSource?.let { momentIdMap[it] }
+                        val pit = pitSource?.let { momentIdMap[it] }
+                        dao.getChapter(chapterId)?.let {
+                            dao.updateChapter(
+                                it.copy(peakMomentId = peak, pitMomentId = pit)
+                            )
+                        }
+                    }
+                    bundle.chapterOverrides.forEach { override ->
+                        val momentId = momentIdMap[override.momentSourceId] ?: return@forEach
+                        val chapterId = chapterIdMap[override.chapterSourceId] ?: return@forEach
+                        dao.upsertChapterOverride(
+                            MomentChapterOverrideEntity(
+                                momentId = momentId,
+                                chapterId = chapterId,
+                                isIncluded = override.isIncluded
+                            )
+                        )
+                    }
                     bundle.envelopes.forEach { dao.upsertEnvelope(it.envelope.copy(id = 0L)) }
                     bundle.dayMoods.forEach { dao.upsertDayMood(it) }
                     bundle.dismissedSuggestions.forEach { dao.dismissSuggestion(it) }
@@ -1245,6 +1383,7 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
                     moment.audioFileName?.let { audioManager.deleteAudio(it) }
                 }
                 dao.getAllPhotos().forEach { photoManager.deletePhoto(it.fileName) }
+                dao.deleteAllChapterOverrides()
                 dao.getAllChapters().forEach { chapter ->
                     chapter.coverPhotoUri?.let { photoManager.deletePhoto(it) }
                     dao.deleteChapter(chapter.id)

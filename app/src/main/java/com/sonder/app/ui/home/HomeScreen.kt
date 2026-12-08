@@ -74,7 +74,8 @@ fun HomeScreen(
     onRollReRead: () -> Unit,
     onOpenSettings: () -> Unit,
     onChapterKeepGoing: (ChapterEntity) -> Unit,
-    onChapterEnded: (ChapterEntity) -> Unit
+    onChapterEnded: (ChapterEntity) -> Unit,
+    onOpenChapter: (Long) -> Unit = {}
 ) {
     val today = LocalDate.now()
     val todayIso = DateDisplayFormatter.toStorageIso(today)
@@ -216,6 +217,9 @@ fun HomeScreen(
         if (checkInChapter != null) {
             item {
                 Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenChapter(checkInChapter.id) },
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
                     ),
@@ -225,7 +229,8 @@ fun HomeScreen(
                         Text(
                             "Still in ${checkInChapter.title}?",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2
                         )
                         Text(
                             "No rush. This is just a quiet check-in.",
@@ -237,10 +242,10 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.End
                         ) {
                             TextButton(onClick = { onChapterEnded(checkInChapter) }) {
-                                Text("It ended")
+                                Text("It ended", maxLines = 1)
                             }
                             TextButton(onClick = { onChapterKeepGoing(checkInChapter) }) {
-                                Text("Yes, still")
+                                Text("Yes, still", maxLines = 1)
                             }
                         }
                     }

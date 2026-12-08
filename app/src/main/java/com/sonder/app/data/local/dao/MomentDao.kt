@@ -9,6 +9,7 @@ import androidx.room.Update
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.DismissedSuggestionEntity
+import com.sonder.app.data.local.entity.MomentChapterOverrideEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
@@ -286,6 +287,9 @@ interface MomentDao {
     @Query("SELECT * FROM chapter ORDER BY start_date DESC")
     suspend fun getAllChapters(): List<ChapterEntity>
 
+    @Query("SELECT * FROM chapter WHERE id = :chapterId")
+    suspend fun getChapter(chapterId: Long): ChapterEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChapter(chapter: ChapterEntity): Long
 
@@ -294,6 +298,31 @@ interface MomentDao {
 
     @Query("DELETE FROM chapter WHERE id = :chapterId")
     suspend fun deleteChapter(chapterId: Long)
+
+    // ------------------------------------------------------------------
+    // Chapter membership overrides
+    // ------------------------------------------------------------------
+
+    @Query("SELECT * FROM moment_chapter_override")
+    fun observeChapterOverrides(): Flow<List<MomentChapterOverrideEntity>>
+
+    @Query("SELECT * FROM moment_chapter_override")
+    suspend fun getAllChapterOverrides(): List<MomentChapterOverrideEntity>
+
+    @Query("SELECT * FROM moment_chapter_override WHERE moment_id = :momentId")
+    suspend fun getChapterOverridesForMoment(momentId: Long): List<MomentChapterOverrideEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChapterOverride(item: MomentChapterOverrideEntity)
+
+    @Query(
+        "DELETE FROM moment_chapter_override " +
+            "WHERE moment_id = :momentId AND chapter_id = :chapterId"
+    )
+    suspend fun deleteChapterOverride(momentId: Long, chapterId: Long)
+
+    @Query("DELETE FROM moment_chapter_override")
+    suspend fun deleteAllChapterOverrides()
 
     // ------------------------------------------------------------------
     // Open When envelopes

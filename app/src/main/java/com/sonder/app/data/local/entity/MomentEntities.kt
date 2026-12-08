@@ -177,9 +177,20 @@ data class ChapterEntity(
     @ColumnInfo(name = "last_checkin_date")
     val lastCheckinDate: String? = null,
 
+    /** User-pinned emotional ceiling / floor; null means auto-select. */
+    @ColumnInfo(name = "peak_moment_id")
+    val peakMomentId: Long? = null,
+
+    @ColumnInfo(name = "pit_moment_id")
+    val pitMomentId: Long? = null,
+
     @ColumnInfo(name = "created_at")
     val createdAt: Long = System.currentTimeMillis()
 ) {
+    /**
+     * Date containment. An active Chapter is open-ended here; the Chapter View
+     * passes today's date so an ongoing Chapter never claims future Moments.
+     */
     fun covers(isoDate: String): Boolean =
         isoDate >= startDate && (endDate == null || isoDate <= endDate)
 
@@ -189,6 +200,40 @@ data class ChapterEntity(
         const val PATTERN_DOTTED = "DOTTED"
     }
 }
+
+/**
+ * Lets a Moment opt out of an overlapping Chapter, or join one whose date
+ * range does not cover it. The absence of a row means "use date containment".
+ */
+@Entity(
+    tableName = "moment_chapter_override",
+    primaryKeys = ["moment_id", "chapter_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = MomentEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["moment_id"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = ChapterEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["chapter_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["chapter_id"])]
+)
+data class MomentChapterOverrideEntity(
+    @ColumnInfo(name = "moment_id")
+    val momentId: Long,
+
+    @ColumnInfo(name = "chapter_id")
+    val chapterId: Long,
+
+    @ColumnInfo(name = "is_included")
+    val isIncluded: Boolean
+)
 
 /**
  * "Open When" time-locked envelope. The body is stored locally but never shown

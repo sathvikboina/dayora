@@ -5,6 +5,7 @@ import android.net.Uri
 import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.DismissedSuggestionEntity
+import com.sonder.app.data.local.entity.MomentChapterOverrideEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
@@ -26,11 +27,22 @@ import javax.crypto.spec.SecretKeySpec
 data class ImportedMoment(
     val moment: MomentEntity,
     val tags: List<MomentTagEntity>,
-    val photos: List<MomentPhotoEntity> = emptyList()
+    val photos: List<MomentPhotoEntity> = emptyList(),
+    /** Original id in the backup, used only to remap Chapter references. */
+    val sourceId: Long = 0L
 )
 
 data class ImportedChapter(
-    val chapter: ChapterEntity
+    val chapter: ChapterEntity,
+    val sourceId: Long = 0L,
+    val peakMomentSourceId: Long? = null,
+    val pitMomentSourceId: Long? = null
+)
+
+data class ImportedChapterOverride(
+    val momentSourceId: Long,
+    val chapterSourceId: Long,
+    val isIncluded: Boolean
 )
 
 data class ImportedEnvelope(
@@ -42,7 +54,8 @@ data class RestoreBundle(
     val chapters: List<ImportedChapter>,
     val envelopes: List<ImportedEnvelope>,
     val dayMoods: List<DayMoodEntity> = emptyList(),
-    val dismissedSuggestions: List<DismissedSuggestionEntity> = emptyList()
+    val dismissedSuggestions: List<DismissedSuggestionEntity> = emptyList(),
+    val chapterOverrides: List<ImportedChapterOverride> = emptyList()
 )
 
 /**
@@ -57,7 +70,7 @@ data class RestoreBundle(
  */
 object BackupManager {
 
-    private const val SCHEMA_VERSION = 4
+    private const val SCHEMA_VERSION = 5
     private const val ITERATIONS = 120_000
     private const val KEY_BITS = 256
     private const val GCM_TAG_BITS = 128
@@ -104,6 +117,7 @@ object BackupManager {
         envelopes: List<OpenWhenEnvelopeEntity>,
         dayMoods: List<DayMoodEntity>,
         dismissedSuggestions: List<DismissedSuggestionEntity>,
+        chapterOverrides: List<MomentChapterOverrideEntity>,
         password: String
     ) {
         val tagsByMoment = tags.groupBy { it.momentId }
@@ -114,6 +128,7 @@ object BackupManager {
             put("moments", JSONArray().apply {
                 moments.sortedBy { it.localDate }.forEach { m ->
                     put(JSONObject().apply {
+                        put("source_id", m.id)
                         put("local_date", m.localDate)
                         put("timezone_id", m.timezoneId)
                         put("weather_score", m.weatherScore?.toDouble() ?: JSONObject.NULL)
@@ -150,6 +165,7 @@ object BackupManager {
             put("chapters", JSONArray().apply {
                 chapters.forEach { c ->
                     put(JSONObject().apply {
+                        put("source_id", c.id)
                         put("title", c.title)
                         put("color_hex", c.colorHex)
                         put("pattern_style", c.patternStyle)
@@ -161,6 +177,8 @@ object BackupManager {
                             photoBase64(context, name)?.let { put("cover_photo_base64", it) }
                         }
                         put("last_checkin_date", c.lastCheckinDate ?: JSONObject.NULL)
+                        put("peak_moment_id", c.peakMomentId ?: JSONObject.NULL)
+                        put("pit_moment_id", c.pitMomentId ?: JSONObject.NULL)
                         put("created_at", c.createdAt)
                     })
                 }
@@ -174,6 +192,15 @@ object BackupManager {
                             put("moods", JSONArray(moods))
                         })
                     }
+                }
+            })
+            put("chapter_overrides", JSONArray().apply {
+                chapterOverrides.forEach { override ->
+                    put(JSONObject().apply {
+                        put("moment_id", override.momentId)
+                        put("chapter_id", override.chapterId)
+                        put("is_included", override.isIncluded)
+                    })
                 }
             })
             put("dismissed_suggestions", JSONArray().apply {
@@ -273,7 +300,12 @@ object BackupManager {
                     createdAt = photoJson.optLong("created_at", System.currentTimeMillis())
                 )
             }
-            moments += ImportedMoment(moment, tags, photos)
+            moments += ImportedMoment(
+                moment = moment,
+                tags = tags,
+                photos = photos,
+                sourceId = json.optLong("source_id", 0L)
+            )
         }
 
         val chapters = ArrayList<ImportedChapter>()
@@ -288,7 +320,7 @@ object BackupManager {
                 restoreChapterCover(context, it, json.optString("cover_photo_base64"))
             }
             chapters += ImportedChapter(
-                ChapterEntity(
+                chapter = ChapterEntity(
                     title = json.getString("title"),
                     colorHex = json.optString("color_hex", "8A7A66"),
                     patternStyle = json.optString("pattern_style", ChapterEntity.PATTERN_SOLID),
@@ -298,7 +330,10 @@ object BackupManager {
                     coverPhotoUri = restoredCover,
                     lastCheckinDate = json.optString("last_checkin_date").takeIf { it.isNotBlank() && it != "null" },
                     createdAt = json.optLong("created_at", System.currentTimeMillis())
-                )
+                ),
+                sourceId = json.optLong("source_id", 0L),
+                peakMomentSourceId = json.optLong("peak_moment_id", 0L).takeIf { it > 0L },
+                pitMomentSourceId = json.optLong("pit_moment_id", 0L).takeIf { it > 0L }
             )
         }
 
@@ -351,12 +386,28 @@ object BackupManager {
             )
         }
 
+        val chapterOverrides = ArrayList<ImportedChapterOverride>()
+        val overrideArray = root.optJSONArray("chapter_overrides") ?: JSONArray()
+        for (i in 0 until overrideArray.length()) {
+            val json = overrideArray.getJSONObject(i)
+            val momentId = json.optLong("moment_id", 0L)
+            val chapterId = json.optLong("chapter_id", 0L)
+            if (momentId > 0L && chapterId > 0L) {
+                chapterOverrides += ImportedChapterOverride(
+                    momentSourceId = momentId,
+                    chapterSourceId = chapterId,
+                    isIncluded = json.optBoolean("is_included", true)
+                )
+            }
+        }
+
         return RestoreBundle(
             moments = moments,
             chapters = chapters,
             envelopes = envelopes,
             dayMoods = dayMoods,
-            dismissedSuggestions = dismissedSuggestions
+            dismissedSuggestions = dismissedSuggestions,
+            chapterOverrides = chapterOverrides
         )
     }
 

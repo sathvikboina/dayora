@@ -160,6 +160,63 @@ class MigrationTest {
             }
     }
 
+    @Test
+    fun addsChapterPolarityPinsAndMembershipOverrides() {
+        helper.createDatabase(DB_NAME, 4).use { db ->
+            db.execSQL(
+                """
+                INSERT INTO chapter
+                (id, title, color_hex, pattern_style, start_date, end_date,
+                 planned_end_date, cover_photo_uri, last_checkin_date, created_at)
+                VALUES (3, 'End-Sem Exams', '8A7A66', 'SOLID', '2026-11-01', NULL,
+                        NULL, NULL, NULL, 1700000000000)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO moment
+                (id, local_date, timezone_id, is_rain_room, is_unsent, counts_as_good,
+                 body_text, created_at, updated_at)
+                VALUES (9, '2026-11-20', 'Asia/Kolkata', 0, 0, 0,
+                        'A hard day that still mattered', 1700000000000, 1700000000000)
+                """.trimIndent()
+            )
+        }
+
+        helper.runMigrationsAndValidate(DB_NAME, 5, true, SonderDatabase.MIGRATION_4_5)
+            .use { db ->
+                db.execSQL(
+                    "UPDATE chapter SET peak_moment_id = 9, pit_moment_id = 9 WHERE id = 3"
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO moment_chapter_override (moment_id, chapter_id, is_included)
+                    VALUES (9, 3, 1)
+                    """.trimIndent()
+                )
+                db.query(
+                    "SELECT peak_moment_id, pit_moment_id FROM chapter WHERE id = 3"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals(9L, cursor.getLong(0))
+                    assertEquals(9L, cursor.getLong(1))
+                }
+                db.query(
+                    "SELECT is_included FROM moment_chapter_override " +
+                        "WHERE moment_id = 9 AND chapter_id = 3"
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals(1, cursor.getInt(0))
+                }
+                // Deleting the Moment must cascade the override away.
+                db.execSQL("DELETE FROM moment WHERE id = 9")
+                db.query("SELECT COUNT(*) FROM moment_chapter_override").use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals(0, cursor.getInt(0))
+                }
+            }
+    }
+
     private companion object {
         const val DB_NAME = "migration-test.db"
     }

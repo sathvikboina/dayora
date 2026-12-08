@@ -44,13 +44,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.sonder.app.data.local.entity.ChapterEntity
 import com.sonder.app.data.local.entity.MomentEntity
 import com.sonder.app.data.local.entity.OpenWhenEnvelopeEntity
 import com.sonder.app.ui.calendar.CalendarScreen
+import com.sonder.app.ui.chapter.ChapterDetailScreen
 import com.sonder.app.ui.capture.CaptureSheet
 import com.sonder.app.ui.components.LivingAuraBackground
 import com.sonder.app.ui.home.HomeScreen
@@ -207,6 +211,29 @@ private fun MainVault(
     var captureRequest by remember { mutableStateOf<CaptureRequest?>(null) }
     var selectedEnvelope by remember { mutableStateOf<OpenWhenEnvelopeEntity?>(null) }
 
+    val shareChapterRecap: (ChapterEntity) -> Unit = { chapter ->
+        viewModel.chapterRecapText(chapter) { text, card ->
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = if (card != null) "image/png" else "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                if (card != null) {
+                    runCatching {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            card
+                        )
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+            }
+            runCatching {
+                context.startActivity(Intent.createChooser(send, "Share chapter recap"))
+            }
+        }
+    }
+
     val isSanctuary = route == Screen.RAIN_ROOM
     DisposableEffect(isSanctuary, activity) {
         val window = activity?.window
@@ -279,7 +306,7 @@ private fun MainVault(
                     navController = navController,
                     startDestination = Screen.HOME.route
                 ) {
-                    Screen.entries.forEach { screen ->
+                    Screen.entries.filter { it != Screen.CHAPTER_DETAIL }.forEach { screen ->
                         composable(screen.route) {
                             when (screen) {
                     Screen.HOME -> HomeScreen(
@@ -315,7 +342,10 @@ private fun MainVault(
                         onRollReRead = viewModel::rollReRead,
                         onOpenSettings = { go(Screen.SETTINGS) },
                         onChapterKeepGoing = viewModel::keepChapterGoing,
-                        onChapterEnded = { viewModel.closeChapter(it) }
+                        onChapterEnded = { viewModel.closeChapter(it) },
+                        onOpenChapter = { chapterId ->
+                            navController.navigate("${Screen.CHAPTER_DETAIL.route}/$chapterId")
+                        }
                     )
 
                     Screen.CALENDAR -> CalendarScreen(
@@ -341,29 +371,9 @@ private fun MainVault(
                         onCloseChapter = { viewModel.closeChapter(it) },
                         onDeleteChapter = viewModel::deleteChapter,
                         onSetChapterCover = { chapter, uri -> viewModel.setChapterCover(chapter, uri) },
-                        onShareChapterRecap = { chapter ->
-                            viewModel.chapterRecapText(chapter) { text, card ->
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = if (card != null) "image/png" else "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, text)
-                                    if (card != null) {
-                                        runCatching {
-                                            val uri = androidx.core.content.FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                card
-                                            )
-                                            putExtra(Intent.EXTRA_STREAM, uri)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                    }
-                                }
-                                runCatching {
-                                    context.startActivity(
-                                        Intent.createChooser(send, "Share chapter recap")
-                                    )
-                                }
-                            }
+                        onShareChapterRecap = shareChapterRecap,
+                        onOpenChapter = { chapterId ->
+                            navController.navigate("${Screen.CHAPTER_DETAIL.route}/$chapterId")
                         },
                         onOpenSettings = { go(Screen.SETTINGS) }
                     )
@@ -426,6 +436,8 @@ private fun MainVault(
                         onDelete = viewModel::deleteMoment
                     )
 
+                    Screen.CHAPTER_DETAIL -> Unit
+
                     Screen.SETTINGS -> SettingsScreen(
                         settings = state.settings,
                         momentCount = state.totalMomentCount,
@@ -453,6 +465,46 @@ private fun MainVault(
                             }
                         }
                     }
+
+                    composable(
+                        route = "${Screen.CHAPTER_DETAIL.route}/{chapterId}",
+                        arguments = listOf(
+                            navArgument("chapterId") { type = NavType.LongType }
+                        )
+                    ) { entry ->
+                        val chapterId = entry.arguments?.getLong("chapterId") ?: return@composable
+                        ChapterDetailScreen(
+                            chapterId = chapterId,
+                            details = state.chapterDetails[chapterId],
+                            dayMoods = state.dayMoods,
+                            photosByMoment = state.photosByMoment,
+                            vaultPinConfigured = state.vaultPinConfigured,
+                            vaultUnlocked = state.vaultUnlocked,
+                            onBack = { navController.popBackStack() },
+                            onEditMoment = { moment ->
+                                openCapture(
+                                    viewModel,
+                                    captureRequest,
+                                    runCatching { LocalDate.parse(moment.localDate) }
+                                        .getOrDefault(LocalDate.now()),
+                                    existing = moment
+                                ) { captureRequest = it }
+                            },
+                            onEditChapter = viewModel::updateChapter,
+                            onCloseChapter = { viewModel.closeChapter(it) },
+                            onDeleteChapter = { chapter ->
+                                viewModel.deleteChapter(chapter)
+                                navController.popBackStack()
+                            },
+                            onSetChapterCover = { chapter, uri ->
+                                viewModel.setChapterCover(chapter, uri)
+                            },
+                            onShareChapterRecap = shareChapterRecap,
+                            onUnlockVault = viewModel::unlockVault,
+                            onPinPolarity = viewModel::setChapterPolarity,
+                            onClearPolarity = viewModel::clearChapterPolarity
+                        )
+                    }
                 }
             }
         }
@@ -477,6 +529,8 @@ private fun MainVault(
             existingPhotos = existingPhotos,
             sparkContext = state.sparkContext,
             initialMoods = state.dayMoods[DateDisplayFormatter.toStorageIso(request.date)].orEmpty(),
+            chapters = state.chapters,
+            chapterOverrides = state.chapterOverrides,
             forceRainRoom = request.forceRainRoom,
             forceUnsent = request.forceUnsent,
             showSwipeHint = !state.settings.swipeHintSeen,
