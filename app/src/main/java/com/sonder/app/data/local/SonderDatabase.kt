@@ -12,7 +12,6 @@ import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.DismissedSuggestionEntity
 import com.sonder.app.data.local.entity.MomentChapterOverrideEntity
 import com.sonder.app.data.local.entity.MomentEntity
-import com.sonder.app.data.local.entity.MomentFtsEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
 import com.sonder.app.data.local.entity.OpenWhenEnvelopeEntity
@@ -32,10 +31,9 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         OpenWhenEnvelopeEntity::class,
         DayMoodEntity::class,
         DismissedSuggestionEntity::class,
-        MomentChapterOverrideEntity::class,
-        MomentFtsEntity::class
+        MomentChapterOverrideEntity::class
     ],
-    version = 6,
+    version = 5,
     exportSchema = true
 )
 abstract class SonderDatabase : RoomDatabase() {
@@ -351,7 +349,7 @@ abstract class SonderDatabase : RoomDatabase() {
                         app,
                         SonderDatabase::class.java,
                         "sonder.db"
-                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     if (encrypted) {
                         builder.openHelperFactory(SupportOpenHelperFactory(passphrase))
                     }
