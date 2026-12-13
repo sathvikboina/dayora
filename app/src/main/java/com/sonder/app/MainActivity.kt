@@ -82,12 +82,12 @@ private fun VaultSplash() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (dark) Color(0xFF12161F) else Color(0xFFFAF7F2)),
+            .background(com.sonder.app.ui.theme.SonderVaultBootColors.background(dark)),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = "SONDER",
-            color = if (dark) Color(0xFFE8D9C3) else Color(0xFF2C2925),
+            color = com.sonder.app.ui.theme.SonderVaultBootColors.title(dark),
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             letterSpacing = 7.sp
@@ -101,7 +101,7 @@ private fun VaultFailure(message: String) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (dark) Color(0xFF12161F) else Color(0xFFFAF7F2)),
+            .background(com.sonder.app.ui.theme.SonderVaultBootColors.background(dark)),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -110,7 +110,7 @@ private fun VaultFailure(message: String) {
         ) {
             Text(
                 text = "Sonder could not open this vault",
-                color = if (dark) Color(0xFFE8D9C3) else Color(0xFF2C2925),
+                color = com.sonder.app.ui.theme.SonderVaultBootColors.title(dark),
                 fontWeight = FontWeight.Medium,
                 fontSize = 18.sp,
                 textAlign = TextAlign.Center
@@ -118,7 +118,7 @@ private fun VaultFailure(message: String) {
             Text(
                 text = "$message\n\nYour data is still on this phone. Reinstall the same " +
                     "build and restore a .sonder backup if this keeps happening.",
-                color = if (dark) Color(0xFFB9AE9E) else Color(0xFF6B645C),
+                color = com.sonder.app.ui.theme.SonderVaultBootColors.subtitle(dark),
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 12.dp)

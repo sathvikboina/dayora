@@ -139,7 +139,7 @@ object DatabaseMigrator {
         // Parents before children so foreign keys stay satisfied.
         val preferred = listOf(
             "moment", "moment_tag", "moment_photo", "chapter",
-            "open_when_envelope", "emergent_day_weather", "day_mood",
+            "open_when_envelope", "day_mood",
             "dismissed_suggestion", "moment_chapter_override"
         )
         // Only copy tables the current schema actually has. An older vault may

@@ -12,6 +12,10 @@ import com.sonder.app.MainActivity
 import com.sonder.app.R
 import com.sonder.app.SonderApp
 import com.sonder.app.data.local.SonderDatabase
+import com.sonder.app.data.repository.DefaultVaultRepository
+import com.sonder.app.data.repository.MomentRepository
+import com.sonder.app.data.repository.RoomMomentRepository
+import com.sonder.app.data.repository.VaultRepository
 import com.sonder.app.chapter.ChapterAnalytics
 import com.sonder.app.chapter.ChapterDetailState
 import com.sonder.app.data.local.entity.ChapterEntity
@@ -135,11 +139,14 @@ data class SonderUiState(
 )
 
 @OptIn(FlowPreview::class)
-class SonderViewModel(app: Application) : AndroidViewModel(app) {
+class SonderViewModel @JvmOverloads constructor(
+    app: Application,
+    private val momentRepo: MomentRepository = RoomMomentRepository(SonderDatabase.getInstance(app).momentDao()),
+    private val vaultRepo: VaultRepository = DefaultVaultRepository(app),
+    private val prefs: SonderPreferences = SonderPreferences(app)
+) : AndroidViewModel(app) {
 
-    private val db = SonderDatabase.getInstance(app)
-    private val dao = db.momentDao()
-    private val prefs = SonderPreferences(app)
+    private val dao = SonderDatabase.getInstance(app).momentDao()
     val audioManager = AudioNoteManager(app)
     val photoManager = PhotoVaultManager(app)
 
@@ -241,45 +248,22 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private val vaultContent = combine(
-        dao.observeGoodDayCount(),
-        dao.observeTotalMomentCount(),
-        dao.observeFirstMomentIsoDate(),
-        dao.observeAllMoments(),
-        dao.observeRainRoomMoments(),
-        dao.observeUnsentMoments(),
-        dao.observeAllTags(),
-        dao.observeAllPhotos(),
-        dao.observeChapters(),
-        dao.observeEnvelopes(),
-        dao.observeDayMoods(),
-        dao.observeDismissedSuggestions(),
-        dao.observeChapterOverrides(),
+        momentRepo.observeVaultSnapshot(),
         prefs.settings
-    ) { values ->
-        val goodDays = values[0] as Int
-        val totalMoments = values[1] as Int
-        val firstIso = values[2] as String?
-        @Suppress("UNCHECKED_CAST")
-        val allMoments = values[3] as List<MomentEntity>
-        @Suppress("UNCHECKED_CAST")
-        val rainMoments = values[4] as List<MomentEntity>
-        @Suppress("UNCHECKED_CAST")
-        val unsentMoments = values[5] as List<MomentEntity>
-        @Suppress("UNCHECKED_CAST")
-        val allTags = values[6] as List<MomentTagEntity>
-        @Suppress("UNCHECKED_CAST")
-        val allPhotos = values[7] as List<MomentPhotoEntity>
-        @Suppress("UNCHECKED_CAST")
-        val chapters = values[8] as List<ChapterEntity>
-        @Suppress("UNCHECKED_CAST")
-        val envelopes = values[9] as List<OpenWhenEnvelopeEntity>
-        @Suppress("UNCHECKED_CAST")
-        val dayMoodRows = values[10] as List<DayMoodEntity>
-        @Suppress("UNCHECKED_CAST")
-        val dismissedRows = values[11] as List<DismissedSuggestionEntity>
-        @Suppress("UNCHECKED_CAST")
-        val chapterOverrides = values[12] as List<MomentChapterOverrideEntity>
-        val settings = values[13] as SonderSettings
+    ) { snapshot, settings ->
+        val goodDays = snapshot.goodDayCount
+        val totalMoments = snapshot.totalMomentCount
+        val firstIso = snapshot.firstMomentIsoDate
+        val allMoments = snapshot.allMoments
+        val rainMoments = snapshot.rainRoomMoments
+        val unsentMoments = snapshot.unsentMoments
+        val allTags = snapshot.allTags
+        val allPhotos = snapshot.allPhotos
+        val chapters = snapshot.chapters
+        val envelopes = snapshot.envelopes
+        val dayMoodRows = snapshot.dayMoods
+        val dismissedRows = snapshot.dismissedSuggestions
+        val chapterOverrides = snapshot.chapterOverrides
         val dismissed = dismissedRows.map { it.normalizedName }.toSet()
 
         val todayIso = DateDisplayFormatter.toStorageIso(LocalDate.now())
@@ -355,31 +339,56 @@ class SonderViewModel(app: Application) : AndroidViewModel(app) {
     // Coalesce those Room invalidations into one rebuild of the derived vault.
     }.debounce(100)
 
-    val uiState: StateFlow<SonderUiState> = combine(
-        vaultContent,
-        _showWelcomeBack,
+    private data class CaptureUiSlice(
+        val selectedDate: LocalDate,
+        val captureDate: LocalDate?,
+        val captureExistingMoment: MomentEntity?,
+        val captureForceRainRoom: Boolean
+    )
+
+    private data class EphemeralUiSlice(
+        val showWelcomeBack: Boolean,
+        val statusMessage: String?,
+        val searchMatches: List<MomentEntity>,
+        val reReadMoment: MomentEntity?,
+        val vaultUnlocked: Boolean
+    )
+
+    private val captureUiSlice = combine(
         _selectedDate,
         _captureDate,
         _captureExistingMoment,
-        _captureForceRainRoom,
+        _captureForceRainRoom
+    ) { selectedDate, captureDate, captureExistingMoment, captureForceRainRoom ->
+        CaptureUiSlice(selectedDate, captureDate, captureExistingMoment, captureForceRainRoom)
+    }
+
+    private val ephemeralUiSlice = combine(
+        _showWelcomeBack,
         _statusMessage,
         _searchMatches,
         _reReadMoment,
         _vaultUnlocked
-    ) { values ->
-        val content = values[0] as VaultContent
-        val showWelcomeBack = values[1] as Boolean
-        val selectedDate = values[2] as LocalDate
-        val captureDate = values[3] as LocalDate?
-        val captureExistingMoment = values[4] as MomentEntity?
-        val captureForceRainRoom = values[5] as Boolean
-        val statusMessage = values[6] as String?
-        @Suppress("UNCHECKED_CAST")
-        val searchMatches = values[7] as List<MomentEntity>
-        val reReadMoment = values[8] as MomentEntity?
-        val vaultUnlocked = values[9] as Boolean
+    ) { showWelcomeBack, statusMessage, searchMatches, reReadMoment, vaultUnlocked ->
+        EphemeralUiSlice(showWelcomeBack, statusMessage, searchMatches, reReadMoment, vaultUnlocked)
+    }
+
+    val uiState: StateFlow<SonderUiState> = combine(
+        vaultContent,
+        captureUiSlice,
+        ephemeralUiSlice
+    ) { content, capture, ephemeral ->
+        val selectedDate = capture.selectedDate
         val selectedIso = DateDisplayFormatter.toStorageIso(selectedDate)
         val settings = content.settings
+        val showWelcomeBack = ephemeral.showWelcomeBack
+        val captureDate = capture.captureDate
+        val captureExistingMoment = capture.captureExistingMoment
+        val captureForceRainRoom = capture.captureForceRainRoom
+        val statusMessage = ephemeral.statusMessage
+        val searchMatches = ephemeral.searchMatches
+        val reReadMoment = ephemeral.reReadMoment
+        val vaultUnlocked = ephemeral.vaultUnlocked
 
         SonderUiState(
             goodDayCount = content.goodDayCount,

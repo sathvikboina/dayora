@@ -64,27 +64,53 @@ class AudioNoteManager(private val context: Context) {
 
     fun isPaused(): Boolean = paused
 
+    /** Samples current microphone amplitude (0..32767) for waveform rendering. */
+    fun sampleAmplitude(): Int = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+
+    /** Seeks active playback to [positionMs]. */
+    fun seekTo(positionMs: Int) {
+        runCatching { player?.seekTo(positionMs.coerceAtLeast(0)) }
+    }
+
+    fun currentPositionMs(): Int = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
+
+    fun durationMs(): Int = runCatching { player?.duration ?: 0 }.getOrDefault(0)
+
     fun elapsedMs(): Long {
         if (recorder == null) return 0L
         val live = if (paused) 0L else (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
         return (accumulatedMs + live).coerceIn(0L, MAX_DURATION_MS)
     }
 
-    fun pauseRecording() {
-        val mr = recorder ?: return
-        if (paused) return
-        runCatching { mr.pause() }
-        accumulatedMs = (accumulatedMs + (System.currentTimeMillis() - startMs))
-            .coerceIn(0L, MAX_DURATION_MS)
-        paused = true
+    fun pauseRecording(): Boolean {
+        val mr = recorder ?: return false
+        if (paused) return true
+        return runCatching {
+            mr.pause()
+            accumulatedMs = (accumulatedMs + (System.currentTimeMillis() - startMs))
+                .coerceIn(0L, MAX_DURATION_MS)
+            paused = true
+            true
+        }.getOrElse { e ->
+            android.util.Log.e("AudioNoteManager", "pauseRecording failed", e)
+            stopAndDiscard()
+            false
+        }
     }
 
-    fun resumeRecording() {
-        val mr = recorder ?: return
-        if (!paused) return
-        runCatching { mr.resume() }
-        startMs = System.currentTimeMillis()
-        paused = false
+    fun resumeRecording(): Boolean {
+        val mr = recorder ?: return false
+        if (!paused) return true
+        return runCatching {
+            mr.resume()
+            startMs = System.currentTimeMillis()
+            paused = false
+            true
+        }.getOrElse { e ->
+            android.util.Log.e("AudioNoteManager", "resumeRecording failed", e)
+            stopAndDiscard()
+            false
+        }
     }
 
     fun stopRecording(): Pair<String?, Long> {
@@ -94,13 +120,19 @@ class AudioNoteManager(private val context: Context) {
         if (!paused) {
             accumulatedMs = elapsed
         }
-        runCatching { mr.stop() }
+        val stoppedCleanly = runCatching { mr.stop() }
+            .onFailure { e -> android.util.Log.e("AudioNoteManager", "stopRecording failed", e) }
+            .isSuccess
         runCatching { mr.release() }
         recorder = null
         currentFileName = null
         startMs = 0L
         accumulatedMs = 0L
         paused = false
+        if (!stoppedCleanly) {
+            fileName?.let { deleteAudio(it) }
+            return null to 0L
+        }
         if (fileName != null) {
             val file = fileFor(fileName)
             if (!file.exists() || file.length() == 0L) {

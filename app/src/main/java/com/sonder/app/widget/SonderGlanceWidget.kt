@@ -15,6 +15,7 @@ import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.updateAll
 import androidx.glance.background
+import androidx.glance.color.ColorProvider
 import androidx.glance.layout.Column
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
@@ -38,19 +39,31 @@ import java.time.LocalDate
 class SonderGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val dao = SonderDatabase.getInstance(context).momentDao()
-        val today = DateDisplayFormatter.toStorageIso(LocalDate.now())
-        val moments = runCatching { dao.observeMomentsForDate(today).first() }
-            .getOrDefault(emptyList())
-        val weather = EmergentDayWeather.derive(moments)
-        val count = moments.size
+        val unmigrated = context.getDatabasePath("sonder.db").exists()
+        val moments = if (unmigrated) {
+            null
+        } else {
+            runCatching {
+                val dao = SonderDatabase.getInstance(context).momentDao()
+                val today = DateDisplayFormatter.toStorageIso(LocalDate.now())
+                dao.observeMomentsForDate(today).first()
+            }.getOrNull()
+        }
+        val weather = moments?.let { EmergentDayWeather.derive(it) }
+        val count = moments?.size ?: 0
+
+        val bgColor = ColorProvider(day = Color(0xFFF7F1E8), night = Color(0xFF1A1E26))
+        val brandColor = ColorProvider(day = Color(0xFF8A7A66), night = Color(0xFFB39F88))
+        val titleColor = ColorProvider(day = Color(0xFF2C2925), night = Color(0xFFF3ECE2))
+        val subColor = ColorProvider(day = Color(0xFF6B645C), night = Color(0xFFACA399))
+        val hintColor = ColorProvider(day = Color(0xFF9A9084), night = Color(0xFF888078))
 
         provideContent {
             GlanceTheme {
                 Column(
                     modifier = GlanceModifier
                         .fillMaxSize()
-                        .background(ColorProvider(Color(0xFFF7F1E8)))
+                        .background(bgColor)
                         .cornerRadius(22.dp)
                         .padding(16.dp)
                         .clickable(actionStartActivity(android.content.Intent(context, MainActivity::class.java)))
@@ -58,29 +71,30 @@ class SonderGlanceWidget : GlanceAppWidget() {
                     Text(
                         text = "SONDER",
                         style = TextStyle(
-                            color = ColorProvider(Color(0xFF8A7A66)),
+                            color = brandColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
                         )
                     )
                     Spacer(modifier = GlanceModifier.height(8.dp))
                     Text(
-                        text = weather?.label ?: "Quiet day",
+                        text = if (moments == null) "Vault locked" else (weather?.label ?: "Quiet day"),
                         style = TextStyle(
-                            color = ColorProvider(Color(0xFF2C2925)),
+                            color = titleColor,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Medium
                         )
                     )
                     Spacer(modifier = GlanceModifier.height(2.dp))
                     Text(
-                        text = when (count) {
-                            0 -> "No moments yet today"
-                            1 -> "1 moment today"
+                        text = when {
+                            moments == null -> "Open Sonder to unlock"
+                            count == 0 -> "No moments yet today"
+                            count == 1 -> "1 moment today"
                             else -> "$count moments today"
                         },
                         style = TextStyle(
-                            color = ColorProvider(Color(0xFF6B645C)),
+                            color = subColor,
                             fontSize = 13.sp
                         )
                     )
@@ -88,7 +102,7 @@ class SonderGlanceWidget : GlanceAppWidget() {
                     Text(
                         text = "Tap to open Sonder",
                         style = TextStyle(
-                            color = ColorProvider(Color(0xFF9A9084)),
+                            color = hintColor,
                             fontSize = 11.sp
                         )
                     )

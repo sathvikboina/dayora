@@ -13,3 +13,4 @@ app/release.jks
 
 # apk signing sidecars
 apk/*.idsig
+apk/

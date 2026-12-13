@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Sonder</string>
+    <string name="shortcut_new_moment_short">New Moment</string>
+    <string name="shortcut_new_moment_long">Capture a new moment</string>
     <string name="tagline">A living vault for the days that felt good.</string>
     <string name="cta_capture_today">Capture today</string>
     <string name="cta_edit_today">Today: %1$s · Edit</string>

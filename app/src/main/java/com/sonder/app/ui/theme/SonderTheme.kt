@@ -132,3 +132,17 @@ fun SonderTheme(
         content = content
     )
 }
+
+/** Colors for the Rain Room / sanctuary bottom navigation bar. */
+object SonderSanctuaryNavColors {
+    val container = Color(0xE61A2130)
+    val selected = Color(0xFF9BB4D8)
+    val indicator = Color(0xFF283347)
+}
+
+/** Colors for the pre-theme vault boot/failure screens in MainActivity. */
+object SonderVaultBootColors {
+    fun background(dark: Boolean) = if (dark) Color(0xFF12161F) else Color(0xFFFAF7F2)
+    fun title(dark: Boolean) = if (dark) Color(0xFFE8D9C3) else Color(0xFF2C2925)
+    fun subtitle(dark: Boolean) = if (dark) Color(0xFFB9AE9E) else Color(0xFF6B645C)
+}

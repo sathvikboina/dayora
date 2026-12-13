@@ -218,8 +218,11 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 ```
 app/src/main/java/com/sonder/app
-├── data/local        Room entities, DAO, database, v1→v4 migrations
+├── chapter           Interactive chapter analytics, pulse, polarity, mind share
+├── data/local        Room entities, DAO, database, v1→v5 migrations (schemas 1.json–5.json)
 ├── data/prefs        DataStore settings (theme, locks, reminder, notices)
+├── data/repository   MomentRepository & VaultRepository abstractions
+├── mood              4 + Blend mood bar, mood calendar, emergent day weather
 ├── spark             Spark text helpers, recurrence, “We noticed” suggester
 ├── reminder          Inexact alarm scheduler + boot/time receivers
 ├── security          PBKDF2 PIN hashing

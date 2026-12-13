@@ -255,7 +255,6 @@ private fun MainVault(
 
     LaunchedEffect(route) {
         if (route != Screen.RAIN_ROOM) viewModel.lockVault()
-        if (route != Screen.THREADS) { /* filter is local to the screen */ }
     }
 
     val navItems = listOf(
@@ -272,7 +271,7 @@ private fun MainVault(
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 NavigationBar(
-                    containerColor = if (isSanctuary) Color(0xE61A2130)
+                    containerColor = if (isSanctuary) com.sonder.app.ui.theme.SonderSanctuaryNavColors.container
                     else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                     tonalElevation = 0.dp
                 ) {
@@ -289,10 +288,10 @@ private fun MainVault(
                             icon = { Icon(icon, contentDescription = label) },
                             label = { Text(label) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = if (isSanctuary) Color(0xFF9BB4D8)
+                                selectedIconColor = if (isSanctuary) com.sonder.app.ui.theme.SonderSanctuaryNavColors.selected
                                 else MaterialTheme.colorScheme.primary,
                                 selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                indicatorColor = if (isSanctuary) Color(0xFF283347)
+                                indicatorColor = if (isSanctuary) com.sonder.app.ui.theme.SonderSanctuaryNavColors.indicator
                                 else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                             )
                         )
@@ -324,9 +323,9 @@ private fun MainVault(
                         reReadEnabled = state.totalMomentCount >= 50,
                         onDismissWelcomeBack = viewModel::dismissWelcomeBack,
                         onOpenEnvelope = { selectedEnvelope = it },
-                        onCapture = { openCapture(viewModel, captureRequest, LocalDate.now()) { captureRequest = it } },
+                        onCapture = { openCapture(viewModel, LocalDate.now()) { captureRequest = it } },
                         onCaptureYesterday = {
-                            openCapture(viewModel, captureRequest, LocalDate.now().minusDays(1)) {
+                            openCapture(viewModel, LocalDate.now().minusDays(1)) {
                                 captureRequest = it
                             }
                         },
@@ -357,7 +356,7 @@ private fun MainVault(
                         chapters = state.chapters,
                         onSelectDate = viewModel::selectDate,
                         onCaptureForDate = { date, existing ->
-                            openCapture(viewModel, captureRequest, date, existing) { captureRequest = it }
+                            openCapture(viewModel, date, existing) { captureRequest = it }
                         },
                         onEditMoment = { moment ->
                             openCapture(
@@ -601,7 +600,6 @@ private data class CaptureRequest(
 
 private fun openCapture(
     viewModel: SonderViewModel,
-    current: CaptureRequest?,
     date: LocalDate,
     existing: MomentEntity? = null,
     forceRainRoom: Boolean = false,

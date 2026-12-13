@@ -12,6 +12,7 @@ import com.sonder.app.data.local.entity.DayMoodEntity
 import com.sonder.app.data.local.entity.DismissedSuggestionEntity
 import com.sonder.app.data.local.entity.MomentChapterOverrideEntity
 import com.sonder.app.data.local.entity.MomentEntity
+import com.sonder.app.data.local.entity.MomentFtsEntity
 import com.sonder.app.data.local.entity.MomentPhotoEntity
 import com.sonder.app.data.local.entity.MomentTagEntity
 import com.sonder.app.data.local.entity.OpenWhenEnvelopeEntity
@@ -31,9 +32,10 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         OpenWhenEnvelopeEntity::class,
         DayMoodEntity::class,
         DismissedSuggestionEntity::class,
-        MomentChapterOverrideEntity::class
+        MomentChapterOverrideEntity::class,
+        MomentFtsEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class SonderDatabase : RoomDatabase() {
@@ -317,6 +319,17 @@ abstract class SonderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `moment_fts` USING FTS4(`body` TEXT NOT NULL, content=`moment`)"
+                )
+                db.execSQL(
+                    "INSERT INTO `moment_fts`(`docid`, `body`) SELECT `id`, `body` FROM `moment`"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SonderDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: run {
@@ -338,7 +351,7 @@ abstract class SonderDatabase : RoomDatabase() {
                         app,
                         SonderDatabase::class.java,
                         "sonder.db"
-                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     if (encrypted) {
                         builder.openHelperFactory(SupportOpenHelperFactory(passphrase))
                     }
