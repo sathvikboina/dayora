@@ -57,8 +57,7 @@ fun YearInPixelsGrid(
                             val date = start.plusDays(offset.toLong())
                             val iso = DateDisplayFormatter.toStorageIso(date)
                             val primaryMood = dayMoods[iso]?.firstOrNull()
-                            val cellColor = primaryMood?.color
-                                ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            val cellColor = if (primaryMood != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)

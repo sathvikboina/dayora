@@ -332,7 +332,6 @@ private fun MainVault(
                         onEditMoment = { moment ->
                             openCapture(
                                 viewModel,
-                                captureRequest,
                                 runCatching { LocalDate.parse(moment.localDate) }.getOrDefault(LocalDate.now()),
                                 existing = moment
                             ) { captureRequest = it }
@@ -361,7 +360,6 @@ private fun MainVault(
                         onEditMoment = { moment ->
                             openCapture(
                                 viewModel,
-                                captureRequest,
                                 runCatching { LocalDate.parse(moment.localDate) }.getOrDefault(LocalDate.now()),
                                 existing = moment
                             ) { captureRequest = it }
@@ -392,7 +390,6 @@ private fun MainVault(
                         onOpenMoment = { moment ->
                             openCapture(
                                 viewModel,
-                                captureRequest,
                                 runCatching { LocalDate.parse(moment.localDate) }.getOrDefault(LocalDate.now()),
                                 existing = moment
                             ) { captureRequest = it }
@@ -410,7 +407,6 @@ private fun MainVault(
                         onAddRain = {
                             openCapture(
                                 viewModel,
-                                captureRequest,
                                 LocalDate.now(),
                                 forceRainRoom = true
                             ) { captureRequest = it }
@@ -418,7 +414,6 @@ private fun MainVault(
                         onAddUnsent = {
                             openCapture(
                                 viewModel,
-                                captureRequest,
                                 LocalDate.now(),
                                 forceUnsent = true
                             ) { captureRequest = it }
@@ -426,7 +421,6 @@ private fun MainVault(
                         onEditMoment = { moment ->
                             openCapture(
                                 viewModel,
-                                captureRequest,
                                 runCatching { LocalDate.parse(moment.localDate) }.getOrDefault(LocalDate.now()),
                                 existing = moment
                             ) { captureRequest = it }
@@ -483,8 +477,7 @@ private fun MainVault(
                             onEditMoment = { moment ->
                                 openCapture(
                                     viewModel,
-                                    captureRequest,
-                                    runCatching { LocalDate.parse(moment.localDate) }
+                                        runCatching { LocalDate.parse(moment.localDate) }
                                         .getOrDefault(LocalDate.now()),
                                     existing = moment
                                 ) { captureRequest = it }

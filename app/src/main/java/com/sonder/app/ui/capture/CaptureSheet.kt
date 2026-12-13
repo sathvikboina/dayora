@@ -1117,5 +1117,3 @@ fun CaptureSheet(
         )
     }
 }
-
-@OptIn(ExperimentalLayoutApi::class)

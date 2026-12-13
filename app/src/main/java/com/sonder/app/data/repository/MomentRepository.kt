@@ -59,42 +59,6 @@ private data class MomentMetaSlice(
  */
 interface MomentRepository {
     fun observeVaultSnapshot(): Flow<VaultSnapshot>
-
-    suspend fun getMomentById(id: Long): MomentEntity?
-    suspend fun getMomentsForDate(isoDate: String): List<MomentEntity>
-    suspend fun getTagsForMoment(momentId: Long): List<MomentTagEntity>
-    suspend fun getPhotosForMoment(momentId: Long): List<MomentPhotoEntity>
-    suspend fun getAllMomentsOnce(): List<MomentEntity>
-    suspend fun getAllTagsOnce(): List<MomentTagEntity>
-    suspend fun getAllPhotosOnce(): List<MomentPhotoEntity>
-    suspend fun getAllChaptersOnce(): List<ChapterEntity>
-    suspend fun getAllEnvelopesOnce(): List<OpenWhenEnvelopeEntity>
-    suspend fun getAllDayMoodsOnce(): List<DayMoodEntity>
-    suspend fun searchMoments(query: String, limit: Int = 50): List<MomentEntity>
-
-    suspend fun insertMoment(moment: MomentEntity): Long
-    suspend fun updateMoment(moment: MomentEntity)
-    suspend fun deleteMoment(moment: MomentEntity)
-    suspend fun replaceTagsForMoment(momentId: Long, tags: List<MomentTagEntity>)
-    suspend fun replacePhotosForMoment(momentId: Long, photos: List<MomentPhotoEntity>)
-    suspend fun confirmTag(normalized: String)
-    suspend fun renameTag(oldNormalized: String, newName: String, newNormalized: String, newType: String?)
-    suspend fun removeTagFromMoment(momentId: Long, normalized: String)
-    suspend fun mergeTags(sourceNormalized: String, targetNormalized: String)
-
-    suspend fun setChapterOverride(momentId: Long, chapterId: Long?)
-    suspend fun clearChapterOverridesForChapter(chapterId: Long)
-    suspend fun insertChapter(chapter: ChapterEntity): Long
-    suspend fun updateChapter(chapter: ChapterEntity)
-    suspend fun deleteChapter(chapter: ChapterEntity)
-
-    suspend fun insertEnvelope(envelope: OpenWhenEnvelopeEntity): Long
-    suspend fun updateEnvelope(envelope: OpenWhenEnvelopeEntity)
-    suspend fun deleteEnvelope(envelope: OpenWhenEnvelopeEntity)
-
-    suspend fun upsertDayMood(dayMood: DayMoodEntity)
-    suspend fun dismissSuggestion(entity: DismissedSuggestionEntity)
-    suspend fun deleteAllData()
 }
 
 class RoomMomentRepository(private val dao: MomentDao) : MomentRepository {
@@ -146,47 +110,4 @@ class RoomMomentRepository(private val dao: MomentDao) : MomentRepository {
             )
         }
     }
-
-    override suspend fun getMomentById(id: Long) = dao.getMomentById(id)
-    override suspend fun getMomentsForDate(isoDate: String) = dao.getMomentsForDate(isoDate)
-    override suspend fun getTagsForMoment(momentId: Long) = dao.getTagsForMoment(momentId)
-    override suspend fun getPhotosForMoment(momentId: Long) = dao.getPhotosForMoment(momentId)
-    override suspend fun getAllMomentsOnce() = dao.getAllMomentsOnce()
-    override suspend fun getAllTagsOnce() = dao.getAllTagsOnce()
-    override suspend fun getAllPhotosOnce() = dao.getAllPhotosOnce()
-    override suspend fun getAllChaptersOnce() = dao.getAllChaptersOnce()
-    override suspend fun getAllEnvelopesOnce() = dao.getAllEnvelopesOnce()
-    override suspend fun getAllDayMoodsOnce() = dao.getAllDayMoodsOnce()
-    override suspend fun searchMoments(query: String, limit: Int) = dao.searchMoments(query, limit)
-
-    override suspend fun insertMoment(moment: MomentEntity) = dao.insertMoment(moment)
-    override suspend fun updateMoment(moment: MomentEntity) = dao.updateMoment(moment)
-    override suspend fun deleteMoment(moment: MomentEntity) = dao.deleteMoment(moment)
-    override suspend fun replaceTagsForMoment(momentId: Long, tags: List<MomentTagEntity>) =
-        dao.replaceTagsForMoment(momentId, tags)
-    override suspend fun replacePhotosForMoment(momentId: Long, photos: List<MomentPhotoEntity>) =
-        dao.replacePhotosForMoment(momentId, photos)
-    override suspend fun confirmTag(normalized: String) = dao.confirmTag(normalized)
-    override suspend fun renameTag(oldNormalized: String, newName: String, newNormalized: String, newType: String?) =
-        dao.renameTag(oldNormalized, newName, newNormalized, newType)
-    override suspend fun removeTagFromMoment(momentId: Long, normalized: String) =
-        dao.removeTagFromMoment(momentId, normalized)
-    override suspend fun mergeTags(sourceNormalized: String, targetNormalized: String) =
-        dao.mergeTags(sourceNormalized, targetNormalized)
-
-    override suspend fun setChapterOverride(momentId: Long, chapterId: Long?) =
-        dao.setChapterOverride(momentId, chapterId)
-    override suspend fun clearChapterOverridesForChapter(chapterId: Long) =
-        dao.clearChapterOverridesForChapter(chapterId)
-    override suspend fun insertChapter(chapter: ChapterEntity) = dao.insertChapter(chapter)
-    override suspend fun updateChapter(chapter: ChapterEntity) = dao.updateChapter(chapter)
-    override suspend fun deleteChapter(chapter: ChapterEntity) = dao.deleteChapter(chapter)
-
-    override suspend fun insertEnvelope(envelope: OpenWhenEnvelopeEntity) = dao.insertEnvelope(envelope)
-    override suspend fun updateEnvelope(envelope: OpenWhenEnvelopeEntity) = dao.updateEnvelope(envelope)
-    override suspend fun deleteEnvelope(envelope: OpenWhenEnvelopeEntity) = dao.deleteEnvelope(envelope)
-
-    override suspend fun upsertDayMood(dayMood: DayMoodEntity) = dao.upsertDayMood(dayMood)
-    override suspend fun dismissSuggestion(entity: DismissedSuggestionEntity) = dao.dismissSuggestion(entity)
-    override suspend fun deleteAllData() = dao.deleteAllData()
 }
