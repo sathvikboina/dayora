@@ -322,7 +322,7 @@ internal fun SealEnvelopeDialog(
     }
 }
 
-private val defaultSparks = listOf(
+internal val defaultSparks = listOf(
     "Friends",
     "Family",
     "Myself",
